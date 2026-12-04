@@ -1,4 +1,4 @@
-﻿import time
+import time
 import logging
 import hashlib
 import hmac
@@ -24,7 +24,36 @@ logging.basicConfig(
 log = logging.getLogger("gam_style_bot")
 
 api = BaleAPI(config.BOT_TOKEN)
+def bot_is_enabled():
+    with db.connect() as con:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
 
+        row = con.execute(
+            "SELECT value FROM bot_settings WHERE key = ?",
+            ("enabled",)
+        ).fetchone()
+
+    return row is None or str(row[0]) == "1"
+
+
+def set_bot_enabled(enabled):
+    with db.connect() as con:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+
+        con.execute("""
+            INSERT OR REPLACE INTO bot_settings (key, value)
+            VALUES (?, ?)
+        """, ("enabled", "1" if enabled else "0"))
 
 # ==================================================
 # پنل مدیریت
@@ -56,7 +85,13 @@ def admin_home():
 
     if not has_button("📥 ثبت محصول با کپشن"):
         rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
-
+    rows.append([{
+        "text": (
+            "🔴 خاموش کردن ربات"
+            if bot_is_enabled()
+            else "🟢 روشن کردن ربات"
+        )
+    }])
     return keyboard
 
 
@@ -235,7 +270,7 @@ def category_keyboard():
             {"text": "📦 سایر", "callback_data": "add_category:other"}
         ],
         [
-            {"text": "❌ لغو", "callback_data": "cancel"}
+            {"text": "❌ لغو", "callback_data": "cancel", "style": "danger"}
         ]
     ])
 
@@ -407,20 +442,17 @@ def show_product_intake_preview(user, chat, payload):
     )
 
     keyboard = inline([
-        [{"text": "✅ تأیید و ثبت محصول", "callback_data": "product_intake_confirm"}],
-        [{"text": "❌ لغو ثبت", "callback_data": "product_intake_cancel"}],
-    ])
-
-    set_admin_state(user, "admin_product_intake_preview", payload)
-    try:
-        api.send_photo(chat, images[0], "تصویر پیش‌نمایش محصول")
-        for image_id in images[1:]:
-            api.send_photo(chat, image_id, "تصویر دیگر محصول")
-    except Exception:
-        log.exception("Product intake preview image failed")
-
-    send(chat, preview, keyboard)
-
+    [{
+        "text": "✅ تأیید و ثبت محصول",
+        "callback_data": "product_intake_confirm",
+        "style": "success"
+    }],
+    [{
+        "text": "❌ لغو ثبت",
+        "callback_data": "product_intake_cancel",
+        "style": "danger"
+    }],
+])
 
 def finish_product_intake_images(user, chat, payload):
     if not payload.get("images"):
@@ -567,7 +599,7 @@ def verify_admin_hash(pin, stored_hash):
 # ==================================================
 
 def show_products(chat):
-    products = db.list_products(active_only=True)
+    products = db.list_products(active_only=True)[:2]
 
     rows = []
 
@@ -665,11 +697,16 @@ def show_product(chat, product_id):
         image_ids = [str(product.get("image_file_id") or "").strip()]
 
     image_ids = [item for item in image_ids if item]
+    
+    image_ids = [item for item in image_ids if item]
     if image_ids:
         try:
-            api.send_photo(chat, image_ids[0], caption, keyboard=keyboard)
-            for image_id in image_ids[1:]:
-                api.send_photo(chat, image_id, "تصویر دیگر محصول")
+            api.send_photo(
+                chat,
+                image_ids[0],
+                caption,
+                keyboard=keyboard
+            )
             return
         except Exception:
             log.exception(
@@ -1238,14 +1275,16 @@ def show_broadcast_preview(user, chat, payload):
             photo_file_id,
             caption=preview,
             keyboard=inline([
-                [{
-                    "text": "✅ تأیید و ارسال برای همه",
-                    "callback_data": "broadcast_confirm"
-                }],
-                [{
-                    "text": "❌ لغو",
-                    "callback_data": "broadcast_cancel"
-                }]
+[{
+    "text": "✅ تأیید و ارسال برای همه",
+    "callback_data": "broadcast_confirm",
+    "style": "success"
+}],
+[{
+    "text": "❌ لغو",
+    "callback_data": "broadcast_cancel",
+    "style": "danger"
+}]
             ])
         )
 
@@ -2894,7 +2933,21 @@ def process_message(message):
         if text == "📥 ثبت محصول با کپشن":
             begin_product_intake(user, chat)
             return
+        if text in (
+            "🔴 خاموش کردن ربات",
+            "🟢 روشن کردن ربات"
+        ):
+            enabled = not bot_is_enabled()
+            set_bot_enabled(enabled)
 
+            if enabled:
+                message_text = "🟢 ربات با موفقیت فعال شد."
+            else:
+                message_text = "🔴 ربات غیرفعال شد."
+
+            send(chat, message_text, admin_home())
+            return
+        
         if text == "➕ افزودن محصول":
             db.set_state(
                 user,
