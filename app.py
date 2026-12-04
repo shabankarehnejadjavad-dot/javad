@@ -430,29 +430,38 @@ def show_product_intake_preview(user, chat, payload):
     attributes = parsed.get("attributes") or {}
 
     preview = (
-        "🔎 پیش‌نمایش محصول\n\n"
-        f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\n"
-        f"دسته‌بندی: {category_label}\n"
-        f"قیمت: {money(price)}\n"
-        f"موجودی اولیه: {safe_int(payload.get('stock'))}\n"
-        f"تعداد تصاویر: {len(images)}\n"
-        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\n\n"
-        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\n"
+        "🔎 پیش‌نمایش محصول\\n\\n"
+        f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\\n"
+        f"دسته‌بندی: {category_label}\\n"
+        f"قیمت: {money(price)}\\n"
+        f"موجودی اولیه: {safe_int(payload.get('stock'))}\\n"
+        f"تعداد تصاویر: {len(images)}\\n"
+        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\\n\\n"
+        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\\n"
         f"{payload.get('caption')}"
     )
 
     keyboard = inline([
-    [{
-        "text": "✅ تأیید و ثبت محصول",
-        "callback_data": "product_intake_confirm",
-        "style": "success"
-    }],
-    [{
-        "text": "❌ لغو ثبت",
-        "callback_data": "product_intake_cancel",
-        "style": "danger"
-    }],
-])
+        [{
+            "text": "✅ تأیید و ثبت محصول",
+            "callback_data": "product_intake_confirm",
+            "style": "success"
+        }],
+        [{
+            "text": "❌ لغو ثبت",
+            "callback_data": "product_intake_cancel",
+            "style": "danger"
+        }]
+    ])
+
+    set_admin_state(
+        user,
+        "admin_product_intake_preview",
+        payload
+    )
+
+    send(chat, preview, keyboard)
+
 
 def finish_product_intake_images(user, chat, payload):
     if not payload.get("images"):
