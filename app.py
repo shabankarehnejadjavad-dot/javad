@@ -1,0 +1,4093 @@
+﻿import time
+import logging
+import hashlib
+import hmac
+import json
+import re
+
+import config
+import db
+
+from bale_api import BaleAPI
+from keyboards import (
+    main_menu, inline, variants, quantities, cart_menu,
+    shipping_menu, admin_order_menu, product_list,
+    admin_home as base_admin_home,
+    admin_product_menu, admin_variant_menu, admin_confirm
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+log = logging.getLogger("gam_style_bot")
+
+api = BaleAPI(config.BOT_TOKEN)
+
+
+# ==================================================
+# پنل مدیریت
+# ==================================================
+
+def admin_home():
+    keyboard = base_admin_home()
+    rows = keyboard.setdefault("keyboard", [])
+
+    def has_button(title):
+        return any(
+            isinstance(row, list)
+            and any(
+                (button == title)
+                or (
+                    isinstance(button, dict)
+                    and button.get("text") == title
+                )
+                for button in row
+            )
+            for row in rows
+        )
+
+    if not has_button("🚚 تنظیمات ارسال"):
+        rows.insert(3, [{"text": "🚚 تنظیمات ارسال"}])
+
+    if not has_button("📢 انتشار پیام عمومی"):
+        rows.insert(4, [{"text": "📢 انتشار پیام عمومی"}])
+
+    if not has_button("📥 ثبت محصول با کپشن"):
+        rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
+
+    return keyboard
+
+
+# ==================================================
+# ابزارهای عمومی
+# ==================================================
+
+def send(chat, text, keyboard=None):
+    if not chat:
+        return None
+    return api.send(chat, str(text), keyboard)
+
+
+def money(value):
+    try:
+        return f"{int(value or 0):,} تومان"
+    except (TypeError, ValueError):
+        return "۰ تومان"
+
+
+def get_chat(message):
+    return message.get("chat", {}).get("id")
+
+
+def get_user(message):
+    return message.get("from", {}).get("id")
+
+
+def get_callback_user(callback):
+    return callback.get("from", {}).get("id")
+
+
+def normalize_digits(value):
+    result = str(value or "")
+    translation = str.maketrans(
+        "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩",
+        "01234567890123456789"
+    )
+    return result.translate(translation)
+
+
+def parse_positive_int(value):
+    value = normalize_digits(value).strip()
+
+    if not value.isascii() or not value.isdigit():
+        return None
+
+    number = int(value)
+    return number if number > 0 else None
+
+
+def safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def admin_required(user):
+    try:
+        user_id = int(user or 0)
+
+        return (
+            user_id == int(config.ADMIN_ID)
+            and db.admin_session_valid(user_id)
+        )
+    except Exception:
+        return False
+
+
+def state_payload(user):
+    result = db.get_state(user)
+
+    if not result:
+        return None, {}
+
+    if isinstance(result, dict):
+        payload = result.get("payload") or result.get("data") or {}
+
+        if not isinstance(payload, dict):
+            payload = {}
+
+        return result.get("state"), payload
+
+    return result, {}
+
+
+def set_admin_state(user, stage, payload=None):
+    db.set_state(user, stage, payload or {})
+
+
+def clear_state(user):
+    db.clear_state(user)
+
+
+def answer_callback(callback_id, text=""):
+    if not callback_id:
+        return
+
+    try:
+        api.answer(callback_id, text)
+    except Exception:
+        log.exception("Callback answer failed")
+
+
+# ==================================================
+# ابزار ویژگی‌ها
+# ==================================================
+
+CATEGORY_NAMES = {
+    "clothing": "👕 پوشاک",
+    "shoes": "👟 کفش",
+    "watches": "⌚ ساعت",
+    "watch": "⌚ ساعت",
+    "other": "📦 سایر"
+}
+
+
+PRODUCT_ATTRIBUTE_FIELDS = {
+    "clothing": [
+        ("brand", "برند"),
+        ("model", "مدل"),
+        ("material", "جنس"),
+        ("suitable_for", "مناسب برای"),
+        ("season", "فصل"),
+        ("pattern", "طرح"),
+    ],
+    "shoes": [
+        ("brand", "برند"),
+        ("model", "مدل"),
+        ("material", "جنس"),
+        ("shoe_type", "نوع کفش"),
+        ("sole_material", "جنس زیره"),
+        ("suitable_for", "مناسب برای"),
+    ],
+    "watches": [
+        ("brand", "برند"),
+        ("model", "مدل"),
+        ("color", "رنگ"),
+        ("strap_material", "جنس بند"),
+        ("case_material", "جنس قاب"),
+        ("movement", "نوع موتور"),
+        ("display_type", "نوع نمایشگر"),
+        ("water_resistance", "مقاومت در برابر آب"),
+        ("dial_diameter", "قطر صفحه"),
+        ("suitable_for", "مناسب برای"),
+    ],
+    "other": []
+}
+
+
+VARIANT_ATTRIBUTE_FIELDS = {
+    "clothing": [
+        ("size", "سایز"),
+        ("color", "رنگ"),
+    ],
+    "shoes": [
+        ("size", "سایز"),
+        ("color", "رنگ"),
+    ],
+    "watches": [
+        ("color", "رنگ"),
+    ],
+    "other": []
+}
+
+
+def category_keyboard():
+    return inline([
+        [
+            {"text": "👕 پوشاک", "callback_data": "add_category:clothing"},
+            {"text": "👟 کفش", "callback_data": "add_category:shoes"}
+        ],
+        [
+            {"text": "⌚ ساعت", "callback_data": "add_category:watches"},
+            {"text": "📦 سایر", "callback_data": "add_category:other"}
+        ],
+        [
+            {"text": "❌ لغو", "callback_data": "cancel"}
+        ]
+    ])
+
+
+def parse_attributes_text(text):
+    """
+    ورودی:
+    برند: نایک
+    رنگ: مشکی
+    جنس: پنبه
+
+    یا:
+    برند=نایک
+    رنگ=مشکی
+    """
+    result = {}
+
+    for line in str(text or "").splitlines():
+        line = line.strip()
+
+        if not line:
+            continue
+
+        if ":" in line:
+            key, value = line.split(":", 1)
+        elif "=" in line:
+            key, value = line.split("=", 1)
+        else:
+            continue
+
+        key = key.strip()
+        value = value.strip()
+
+        if key and value:
+            result[key] = value
+
+    return result
+
+
+
+# ==================================================
+# دریافت محصول از روی کپشن اصلی
+# ==================================================
+
+def parse_caption_product(caption):
+    raw = str(caption or "")
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+
+    title = ""
+    for line in lines:
+        normalized = normalize_digits(line)
+        if re.fullmatch(r"[#＃]?\s*\d{3,}", normalized):
+            continue
+        if ("ID" in line.upper() or "کد" in line or "شناسه" in line) and re.search(r"\d", normalized):
+            continue
+        if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", line):
+            continue
+        if line.startswith(("#", "＃")):
+            continue
+        title = line[:120]
+        break
+
+    if not title:
+        title = "محصول جدید"
+
+    lower = raw.lower()
+    category = "other"
+    if any(word in lower for word in ("ساعت", "موتور", "کرنومتر", "قطر صفحه", "ضدآب", "ضد آب")):
+        category = "watch"
+    elif any(word in lower for word in ("کفش", "کتانی", "صندل", "بوت", "اسنیکر")):
+        category = "shoes"
+    elif any(word in lower for word in ("تیشرت", "تی‌شرت", "پیراهن", "شلوار", "هودی", "مانتو", "لباس", "پوشاک")):
+        category = "clothing"
+
+    price = None
+    for line in lines:
+        if not any(word in line for word in ("قیمت", "تومان", "تومن")):
+            continue
+        normalized_line = normalize_digits(line)
+        match = re.search(r"([0-9][0-9,٬.]*)", normalized_line)
+        if match:
+            digits = re.sub(r"[^0-9]", "", match.group(1))
+            if digits and int(digits) > 0:
+                price = int(digits)
+                break
+
+    labels = {
+        "برند": "brand",
+        "مدل": "model",
+        "رنگ": "color",
+        "سایز": "size",
+        "جنس": "material",
+        "جنس بند": "strap_material",
+        "جنس قاب": "case_material",
+        "نوع موتور": "movement",
+        "قطر صفحه": "dial_diameter",
+        "مناسب برای": "suitable_for",
+        "ضدآب": "water_resistance",
+        "ضد آب": "water_resistance",
+    }
+    attributes = {}
+    for line in lines:
+        if ":" in line:
+            key, value = line.split(":", 1)
+        elif "：" in line:
+            key, value = line.split("：", 1)
+        elif "=" in line:
+            key, value = line.split("=", 1)
+        else:
+            continue
+        key = key.strip().replace(" ", "")
+        value = value.strip()
+        for label, field in labels.items():
+            if key == label.replace(" ", "") and value:
+                attributes[field] = value
+                break
+
+    return {
+        "title": title,
+        "category": category,
+        "price": price,
+        "attributes": attributes,
+    }
+
+
+def begin_product_intake(user, chat):
+    if not admin_required(user):
+        send(chat, "دسترسی مدیریت معتبر نیست.")
+        return
+
+    set_admin_state(
+        user,
+        "admin_product_intake_collect",
+        {"images": [], "caption": ""}
+    )
+    send(
+        chat,
+        "📥 ثبت محصول با کپشن اصلی\n\n"
+        "۱) عکس اول را همراه کپشن اصلی محصول بفرست.\n"
+        "۲) عکس‌های بعدی را هم پشت‌سرهم ارسال کن.\n"
+        "۳) وقتی تمام شد، «پایان تصاویر» را بفرست.\n\n"
+        "کپشن اصلی بدون بازنویسی ذخیره و در کانال منتشر می‌شود.\n"
+        "برای لغو: /cancel"
+    )
+
+
+def show_product_intake_preview(user, chat, payload):
+    images = payload.get("images") or []
+    if not images or not payload.get("caption"):
+        send(chat, "تصویر یا کپشن اصلی محصول ناقص است.")
+        return
+
+    parsed = payload.get("parsed") or {}
+    price = safe_int(payload.get("price"))
+    category = parsed.get("category", "other")
+    category_label = CATEGORY_NAMES.get(category, "📦 سایر")
+    attributes = parsed.get("attributes") or {}
+
+    preview = (
+        "🔎 پیش‌نمایش محصول\n\n"
+        f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\n"
+        f"دسته‌بندی: {category_label}\n"
+        f"قیمت: {money(price)}\n"
+        f"موجودی اولیه: {safe_int(payload.get('stock'))}\n"
+        f"تعداد تصاویر: {len(images)}\n"
+        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\n\n"
+        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\n"
+        f"{payload.get('caption')}"
+    )
+
+    keyboard = inline([
+        [{"text": "✅ تأیید و ثبت محصول", "callback_data": "product_intake_confirm"}],
+        [{"text": "❌ لغو ثبت", "callback_data": "product_intake_cancel"}],
+    ])
+
+    set_admin_state(user, "admin_product_intake_preview", payload)
+    try:
+        api.send_photo(chat, images[0], "تصویر پیش‌نمایش محصول")
+        for image_id in images[1:]:
+            api.send_photo(chat, image_id, "تصویر دیگر محصول")
+    except Exception:
+        log.exception("Product intake preview image failed")
+
+    send(chat, preview, keyboard)
+
+
+def finish_product_intake_images(user, chat, payload):
+    if not payload.get("images"):
+        send(chat, "هنوز تصویری دریافت نشده است.")
+        return
+
+    if not payload.get("caption"):
+        send(chat, "کپشن اصلی روی عکس اول پیدا نشد. عملیات را لغو و عکس اول را همراه کپشن دوباره ارسال کن.")
+        return
+
+    parsed = parse_caption_product(payload["caption"])
+    payload["parsed"] = parsed
+
+    if not parsed.get("price"):
+        set_admin_state(user, "admin_product_intake_price", payload)
+        send(chat, "قیمت محصول در کپشن به‌طور مطمئن پیدا نشد. قیمت را به تومان وارد کن:")
+        return
+
+    payload["price"] = parsed["price"]
+    set_admin_state(user, "admin_product_intake_stock", payload)
+    send(chat, f"قیمت استخراج‌شده: {money(parsed['price'])}\nموجودی اولیه محصول را وارد کن:")
+
+
+def attrs_to_text(attributes):
+    if not attributes:
+        return ""
+
+    if isinstance(attributes, str):
+        try:
+            attributes = json.loads(attributes)
+        except Exception:
+            return attributes
+
+    if not isinstance(attributes, dict):
+        return ""
+
+    return "\n".join(
+        f"{key}: {value}"
+        for key, value in attributes.items()
+        if str(value).strip()
+    )
+
+
+def pretty_attributes(attributes):
+    if not attributes:
+        return ""
+
+    if isinstance(attributes, str):
+        try:
+            attributes = json.loads(attributes)
+        except Exception:
+            return attributes
+
+    if not isinstance(attributes, dict):
+        return ""
+
+    lines = []
+
+    for key, value in attributes.items():
+        if not str(value).strip():
+            continue
+
+        lines.append(f"• {key}: {value}")
+
+    return "\n".join(lines)
+
+
+def product_category(product):
+    category = str(product.get("category") or "other").strip()
+    return CATEGORY_NAMES.get(category, "📦 سایر")
+
+
+def product_attributes_text(product):
+    attrs = product.get("attributes") or product.get("attributes_json") or {}
+    text = pretty_attributes(attrs)
+
+    if not text:
+        return ""
+
+    return "📋 ویژگی‌های محصول:\n" + text
+
+
+def variant_attributes_text(variant):
+    attrs = variant.get("attributes") or variant.get("attributes_json") or {}
+    text = pretty_attributes(attrs)
+
+    if not text:
+        return ""
+
+    return text
+
+
+# ==================================================
+# اعتبارسنجی هش رمز مدیریت
+# ==================================================
+
+def parse_admin_hash(stored_hash):
+    parts = stored_hash.split("$")
+
+    if len(parts) != 4:
+        raise ValueError("Invalid hash format")
+
+    algorithm, iterations_text, salt_hex, digest_hex = parts
+
+    if algorithm != "pbkdf2_sha256":
+        raise ValueError("Unsupported algorithm")
+
+    if not iterations_text.isascii() or not iterations_text.isdigit():
+        raise ValueError("Invalid iteration count")
+
+    iterations = int(iterations_text)
+
+    if not 100000 <= iterations <= 2000000:
+        raise ValueError("Iteration count out of range")
+
+    if len(salt_hex) != 32 or len(digest_hex) != 64:
+        raise ValueError("Invalid hash length")
+
+    try:
+        salt = bytes.fromhex(salt_hex)
+        expected_digest = bytes.fromhex(digest_hex)
+    except ValueError:
+        raise ValueError("Invalid hexadecimal data")
+
+    return iterations, salt, expected_digest
+
+
+def verify_admin_hash(pin, stored_hash):
+    iterations, salt, expected_digest = parse_admin_hash(stored_hash)
+
+    actual_digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        pin.encode("utf-8"),
+        salt,
+        iterations,
+        dklen=32
+    )
+
+    return hmac.compare_digest(actual_digest, expected_digest)
+
+
+# ==================================================
+# محصولات مشتری
+# ==================================================
+
+def show_products(chat):
+    products = db.list_products(active_only=True)
+
+    rows = []
+
+    for product in products:
+        category = product_category(product)
+
+        rows.append([{
+            "text": f"{category} | 🛍 {product['title']}",
+            "callback_data": f"product:{product['id']}"
+        }])
+
+    rows.append([{
+        "text": "👨‍💻 سازنده ربات | تیم فنی فروشگاه گام استایل",
+        "url": "https://ble.ir/javad313_P"
+    }])
+
+    rows.append([{
+        "text": "📢 کانال فروشگاه | @gam_style",
+        "url": "https://ble.ir/gam_style"
+    }])
+
+    if not products:
+        send(
+            chat,
+            "🛍 محصولات فروشگاه\n\n"
+            "فعلاً محصول فعالی برای نمایش وجود ندارد.",
+            inline(rows)
+        )
+        return
+
+    send(
+        chat,
+        "🛍 محصولات فروشگاه\n\n"
+        "برای دیدن محصولات بیشتر به کانال فروشگاه ما مراجعه کنید. ",
+        inline(rows)
+    )
+
+
+def show_product(chat, product_id):
+    product = db.get_product(product_id)
+
+    if not product or not product.get("active"):
+        send(chat, "این محصول وجود ندارد یا غیرفعال شده است.")
+        return
+
+    options = db.get_variants(product_id, active_only=True)
+
+    text_parts = [
+        f"🛍 {product['title']}",
+        "",
+        f"دسته‌بندی: {product_category(product)}",
+        ""
+    ]
+
+    description = product.get("description") or ""
+
+    if description:
+        text_parts.extend([
+            "📝 توضیحات:",
+            description,
+            ""
+        ])
+
+    attrs = product_attributes_text(product)
+
+    if attrs:
+        text_parts.extend([
+            attrs,
+            ""
+        ])
+
+    text_parts.append("برای انتخاب تنوع موردنظر، گزینه را انتخاب کنید:")
+
+    caption = "\n".join(text_parts)
+
+    if not options:
+        send(
+            chat,
+            caption + "\n\n❌ در حال حاضر تنوع فعالی برای این محصول وجود ندارد.",
+            inline([[
+                {
+                    "text": "🔙 بازگشت به محصولات",
+                    "callback_data": "menu"
+                }
+            ]])
+        )
+        return
+
+    keyboard = variants(options)
+
+    try:
+        image_ids = db.get_product_images(product_id)
+    except Exception:
+        log.exception("Product image list failed: product_id=%s", product_id)
+        image_ids = [str(product.get("image_file_id") or "").strip()]
+
+    image_ids = [item for item in image_ids if item]
+    if image_ids:
+        try:
+            api.send_photo(chat, image_ids[0], caption, keyboard=keyboard)
+            for image_id in image_ids[1:]:
+                api.send_photo(chat, image_id, "تصویر دیگر محصول")
+            return
+        except Exception:
+            log.exception(
+                "Product image display failed: product_id=%s",
+                product_id
+            )
+
+    send(chat, caption, keyboard)
+
+
+# ==================================================
+# سبد خرید
+# ==================================================
+
+def show_cart(user, chat):
+    items = db.cart(user)
+
+    if not items:
+        send(chat, "🧺 سبد خرید شما خالی است.", main_menu())
+        return
+
+    total = 0
+    lines = ["🧺 سبد خرید شما:\n"]
+
+    for item in items:
+        title = item.get("product_title", "محصول")
+        variant = item.get("variant_title", "")
+        quantity = safe_int(item.get("quantity"))
+        line_total = safe_int(item.get("line_total"))
+
+        total += line_total
+
+        lines.append(
+            f"• {title} - {variant}\n"
+            f"  تعداد: {quantity}\n"
+            f"  قیمت: {money(line_total)}\n"
+        )
+
+    lines.append(f"\nمبلغ کالاها: {money(total)}")
+
+    send(chat, "\n".join(lines), cart_menu())
+
+
+def start_checkout(user, chat):
+    if not db.cart(user):
+        send(chat, "سبد خرید شما خالی است.")
+        return
+
+    send(chat, "روش ارسال را انتخاب کنید:", shipping_menu())
+
+
+# ==================================================
+# پروفایل
+# ==================================================
+
+def customer_profile_menu():
+    return inline([
+        [{
+            "text": "✏️ ویرایش اطلاعات",
+            "callback_data": "profile_edit"
+        }],
+        [{
+            "text": "🔙 بازگشت به منوی اصلی",
+            "callback_data": "menu"
+        }]
+    ])
+
+
+def show_customer_profile(user, chat):
+    profile = db.get_customer_profile(user) or {}
+
+    first_name = profile.get("first_name") or "ثبت نشده"
+    last_name = profile.get("last_name") or "ثبت نشده"
+    phone = profile.get("phone") or "ثبت نشده"
+    national_id = profile.get("national_id") or ""
+
+    if national_id:
+        national_id = "*" * 6 + national_id[-4:]
+    else:
+        national_id = "ثبت نشده"
+
+    text = (
+        "👤 پروفایل مشتری\n\n"
+        f"شناسه کاربری: {user}\n"
+        f"نام: {first_name}\n"
+        f"نام خانوادگی: {last_name}\n"
+        f"شماره موبایل: {phone}\n"
+        f"کد ملی: {national_id}\n\n"
+        "برای تغییر اطلاعات از دکمه زیر استفاده کنید."
+    )
+
+    send(chat, text, customer_profile_menu())
+
+
+def begin_profile_edit(user, chat):
+    db.set_state(user, "profile_first_name", {})
+    send(chat, "✏️ ویرایش پروفایل\n\nنام خود را وارد کنید:")
+
+
+# ==================================================
+# سفارش
+# ==================================================
+
+def begin_name(user, chat, shipping):
+    db.set_state(user, "name", {"shipping": shipping})
+    send(chat, "نام و نام خانوادگی گیرنده را وارد کنید:")
+
+
+def process_customer_state(user, chat, message):
+    state, payload = state_payload(user)
+    text = (message.get("text") or "").strip()
+
+    if not state:
+        return False
+
+    if state == "receipt":
+        send(chat, "برای این مرحله باید تصویر رسید پرداخت را ارسال کنید.")
+        return True
+
+    if state == "support":
+        if not text:
+            send(chat, "لطفاً متن پیام پشتیبانی را ارسال کنید.")
+            return True
+
+        customer = db.get_customer_profile(user) or {}
+
+        first_name = str(
+            customer.get("first_name")
+            or message.get("from", {}).get("first_name")
+            or "-"
+        ).strip()
+
+        last_name = str(customer.get("last_name") or "").strip()
+        phone = str(customer.get("phone") or "-").strip()
+        full_name = f"{first_name} {last_name}".strip() or "-"
+
+        support_text = (
+            "🎧 پیام جدید پشتیبانی\n\n"
+            f"👤 مشتری: {full_name}\n"
+            f"🆔 شناسه: {user}\n"
+            f"📱 شماره: {phone}\n\n"
+            "💬 پیام مشتری:\n"
+            f"{text}"
+        )
+
+        try:
+            api.send(
+                config.ADMIN_ID,
+                support_text,
+                inline([[{
+                    "text": "💬 پاسخ به مشتری",
+                    "callback_data": f"support_reply:{int(user)}"
+                }]])
+            )
+
+            clear_state(user)
+
+            send(
+                chat,
+                "✅ پیام شما برای مدیر فروشگاه ارسال شد.",
+                main_menu()
+            )
+
+        except Exception:
+            log.exception("Support delivery failed")
+            send(chat, "❌ ارسال پیام پشتیبانی ناموفق بود.")
+
+        return True
+
+    if state == "admin_pin":
+        if safe_int(user) != safe_int(config.ADMIN_ID):
+            clear_state(user)
+            send(chat, "شما اجازه دسترسی به مدیریت را ندارید.")
+            return True
+
+        verify_pin(user, chat, text)
+        return True
+
+    if state.startswith("admin_"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست. دوباره وارد شوید.")
+            return True
+
+        return process_admin_state(
+            user,
+            chat,
+            text,
+            state,
+            payload
+        )
+
+    # ----------------------------------------------
+    # پروفایل
+    # ----------------------------------------------
+
+    if state == "profile_first_name":
+        if len(text) < 2:
+            send(chat, "نام معتبر وارد کنید.")
+            return True
+
+        payload["first_name"] = text
+        db.set_state(user, "profile_last_name", payload)
+        send(chat, "نام خانوادگی خود را وارد کنید:")
+        return True
+
+    if state == "profile_last_name":
+        if len(text) < 2:
+            send(chat, "نام خانوادگی معتبر وارد کنید.")
+            return True
+
+        payload["last_name"] = text
+        db.set_state(user, "profile_national_id", payload)
+        send(chat, "کد ملی ده‌رقمی خود را وارد کنید:")
+        return True
+
+    if state == "profile_national_id":
+        national_id = normalize_digits(text).strip()
+
+        if (
+            len(national_id) != 10
+            or not national_id.isascii()
+            or not national_id.isdigit()
+        ):
+            send(chat, "کد ملی باید دقیقاً ۱۰ رقم باشد.")
+            return True
+
+        payload["national_id"] = national_id
+        db.set_state(user, "profile_phone", payload)
+        send(chat, "شماره موبایل خود را وارد کنید:")
+        return True
+
+    if state == "profile_phone":
+        phone = normalize_digits(text)
+        phone = phone.replace(" ", "").replace("-", "")
+
+        if (
+            len(phone) != 11
+            or not phone.isascii()
+            or not phone.isdigit()
+            or not phone.startswith("09")
+        ):
+            send(chat, "شماره موبایل باید ۱۱ رقم باشد و با 09 شروع شود.")
+            return True
+
+        payload["phone"] = phone
+
+        try:
+            saved = db.save_customer_profile(
+                user,
+                payload["first_name"],
+                payload["last_name"],
+                payload["national_id"],
+                payload["phone"]
+            )
+
+            if not saved:
+                send(chat, "ذخیره اطلاعات انجام نشد.")
+                return True
+
+        except Exception:
+            log.exception("Customer profile save failed")
+            send(chat, "ذخیره پروفایل با خطا مواجه شد.")
+            return True
+
+        clear_state(user)
+
+        send(chat, "✅ اطلاعات پروفایل با موفقیت ذخیره شد.")
+        show_customer_profile(user, chat)
+        return True
+
+    # ----------------------------------------------
+    # سفارش
+    # ----------------------------------------------
+
+    if state == "name":
+        if len(text) < 5:
+            send(chat, "نام و نام خانوادگی معتبر وارد کنید.")
+            return True
+
+        payload["name"] = text
+        db.set_state(user, "phone", payload)
+        send(chat, "شماره موبایل گیرنده را وارد کنید:")
+        return True
+
+    if state == "phone":
+        phone = normalize_digits(text)
+        phone = phone.replace(" ", "").replace("-", "")
+
+        if (
+            len(phone) != 11
+            or not phone.isascii()
+            or not phone.isdigit()
+            or not phone.startswith("09")
+        ):
+            send(chat, "شماره موبایل باید با 09 شروع شود و ۱۱ رقم باشد.")
+            return True
+
+        payload["phone"] = phone
+        db.set_state(user, "postal", payload)
+        send(chat, "کد پستی ده‌رقمی را وارد کنید:")
+        return True
+
+    if state == "postal":
+        postal = normalize_digits(text).replace(" ", "")
+
+        if (
+            not postal.isascii()
+            or not postal.isdigit()
+            or len(postal) != 10
+        ):
+            send(chat, "کد پستی باید ده رقم باشد.")
+            return True
+
+        payload["postal_code"] = postal
+        db.set_state(user, "address", payload)
+        send(chat, "نشانی کامل گیرنده را وارد کنید:")
+        return True
+
+    if state == "address":
+        if len(text) < 10:
+            send(chat, "لطفاً نشانی کامل‌تری وارد کنید.")
+            return True
+
+        payload["address"] = text
+
+        items = db.cart(user)
+
+        if not items:
+            clear_state(user)
+            send(chat, "سبد خرید شما خالی شده است.")
+            return True
+
+        total = sum(
+            safe_int(item.get("line_total"))
+            for item in items
+        )
+
+        shipping_method = payload.get("shipping", "post")
+
+        if shipping_method not in ("post", "tipax"):
+            clear_state(user)
+            send(chat, "روش ارسال نامعتبر است.")
+            return True
+
+        shipping_cost = get_shipping_cost(shipping_method)
+
+        order_info = {
+            "shipping_method": shipping_method,
+            "recipient_name": payload["name"],
+            "phone": payload["phone"],
+            "postal_code": payload["postal_code"],
+            "address": payload["address"],
+            "shipping_cost": shipping_cost
+        }
+
+        try:
+            order_id = db.create_order(user, order_info)
+        except Exception as exc:
+            log.exception("Order creation failed")
+            send(chat, f"ثبت سفارش انجام نشد: {exc}")
+            return True
+
+        if not order_id:
+            send(chat, "ثبت سفارش ناموفق بود.")
+            return True
+
+        clear_state(user)
+        db.set_state(user, "receipt", {"order_id": order_id})
+
+        payment_info = db.get_setting("payment_info")
+
+        if not payment_info:
+            payment_info = config.PAYMENT_INFO
+
+        final_total = total + shipping_cost
+        shipping_title = (
+            "پست پیشتاز"
+            if shipping_method == "post"
+            else "تیپاکس"
+        )
+
+        send(
+            chat,
+            f"✅ سفارش شما ثبت شد.\n"
+            f"شماره سفارش: {order_id}\n"
+            f"مبلغ کالاها: {money(total)}\n"
+            f"روش ارسال: {shipping_title}\n"
+            f"هزینه ارسال: {money(shipping_cost)}\n"
+            f"مبلغ نهایی: {money(final_total)}\n\n"
+            f"اطلاعات پرداخت:\n{payment_info}\n\n"
+            "پس از پرداخت، تصویر رسید را همین‌جا ارسال کنید."
+        )
+
+        return True
+
+    return False
+
+
+# ==================================================
+# سفارش‌های مدیریت
+# ==================================================
+
+def admin_orders(chat):
+    orders = db.get_admin_orders()
+
+    if not orders:
+        send(chat, "هنوز سفارشی ثبت نشده است.", admin_home())
+        return
+
+    labels = {
+        "unpaid": "در انتظار پرداخت",
+        "pending": "در انتظار رسید",
+        "review": "در انتظار بررسی",
+        "approved": "پرداخت تأیید شده",
+        "rejected": "پرداخت رد شده"
+    }
+
+    for order in orders:
+        payment = order.get("payment_status", "unpaid")
+
+        text = (
+            f"🧾 سفارش شماره {order['id']}\n"
+            f"مشتری: {order.get('user_id')}\n"
+            f"مبلغ: {money(order.get('final_total') or order.get('total'))}\n"
+            f"وضعیت پرداخت: {labels.get(payment, payment)}\n"
+            f"گیرنده: {order.get('recipient_name') or '-'}\n"
+            f"تلفن: {order.get('phone') or '-'}"
+        )
+
+        if payment == "review":
+            send(chat, text, admin_order_menu(order["id"]))
+        else:
+            send(chat, text)
+
+    send(chat, "پایان فهرست سفارش‌ها.", admin_home())
+
+
+def approve_order_safely(order_id):
+    try:
+        return bool(db.approve_order(int(order_id)))
+    except Exception:
+        log.exception("Approve order failed")
+        return False
+
+
+def reject_order_safely(order_id):
+    try:
+        return bool(db.reject_order(int(order_id)))
+    except Exception:
+        log.exception("Reject order failed")
+        return False
+
+
+# ==================================================
+# انتشار عمومی
+# ==================================================
+
+def _ensure_bot_starts_table():
+    with db.connect() as con:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS bot_starts(
+                user_id INTEGER PRIMARY KEY,
+                started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                last_start_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+
+def register_started_user(user_id):
+    try:
+        _ensure_bot_starts_table()
+
+        with db.connect() as con:
+            con.execute(
+                """
+                INSERT INTO bot_starts(user_id)
+                VALUES (?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    last_start_at=CURRENT_TIMESTAMP
+                """,
+                (int(user_id),)
+            )
+
+        return True
+
+    except Exception:
+        log.exception("Bot start registration failed")
+        return False
+
+
+def broadcast_recipient_ids():
+    _ensure_bot_starts_table()
+
+    with db.connect() as con:
+        rows = con.execute(
+            """
+            SELECT user_id
+            FROM bot_starts
+            WHERE user_id != ?
+            ORDER BY user_id
+            """,
+            (int(config.ADMIN_ID),)
+        ).fetchall()
+
+    return [int(row["user_id"]) for row in rows]
+
+
+def start_broadcast(user, chat):
+    if not admin_required(user):
+        send(chat, "دسترسی مدیریت معتبر نیست.")
+        return
+
+    recipients = broadcast_recipient_ids()
+
+    if not recipients:
+        send(
+            chat,
+            "هنوز کاربری برای دریافت پیام عمومی ثبت نشده است.",
+            admin_home()
+        )
+        return
+
+    set_admin_state(
+        user,
+        "admin_broadcast_photo",
+        {"recipient_count": len(recipients)}
+    )
+
+    send(
+        chat,
+        "📢 انتشار پیام عمومی\n\n"
+        "ابتدا تصویر پیام را ارسال کنید.\n"
+        "بعد متن پیام را دریافت می‌کنم.\n\n"
+        "برای لغو، /cancel را بفرستید."
+    )
+
+
+def show_broadcast_preview(user, chat, payload):
+    photo_file_id = str(payload.get("photo_file_id") or "").strip()
+    caption = str(payload.get("caption") or "").strip()
+
+    if not photo_file_id:
+        clear_state(user)
+        send(chat, "تصویر پیدا نشد.", admin_home())
+        return
+
+    recipients = broadcast_recipient_ids()
+    payload["recipient_count"] = len(recipients)
+
+    set_admin_state(
+        user,
+        "admin_broadcast_confirm",
+        payload
+    )
+
+    preview = (
+        "📢 پیش‌نمایش پیام عمومی\n\n"
+        f"👥 تعداد گیرندگان: {len(recipients)}\n\n"
+        f"متن:\n{caption or '(بدون متن)'}"
+    )
+
+    try:
+        api.send_photo(
+            chat,
+            photo_file_id,
+            caption=preview,
+            keyboard=inline([
+                [{
+                    "text": "✅ تأیید و ارسال برای همه",
+                    "callback_data": "broadcast_confirm"
+                }],
+                [{
+                    "text": "❌ لغو",
+                    "callback_data": "broadcast_cancel"
+                }]
+            ])
+        )
+
+    except Exception:
+        log.exception("Broadcast preview failed")
+        clear_state(user)
+        send(chat, "نمایش پیش‌نمایش ناموفق بود.", admin_home())
+
+
+def execute_broadcast(user, chat, payload):
+    photo_file_id = str(payload.get("photo_file_id") or "").strip()
+    caption = str(payload.get("caption") or "").strip()
+
+    recipients = broadcast_recipient_ids()
+
+    success = 0
+    failed = 0
+
+    send(
+        chat,
+        f"⏳ ارسال شروع شد...\n\nتعداد گیرندگان: {len(recipients)}"
+    )
+
+    for recipient_id in recipients:
+        try:
+            api.send_photo(
+                recipient_id,
+                photo_file_id,
+                caption=caption
+            )
+            success += 1
+        except Exception:
+            failed += 1
+
+    clear_state(user)
+
+    db.admin_log(
+        user,
+        "broadcast",
+        f"total={len(recipients)};success={success};failed={failed}"
+    )
+
+    send(
+        chat,
+        "📢 انتشار تمام شد.\n\n"
+        f"👥 گیرندگان: {len(recipients)}\n"
+        f"✅ موفق: {success}\n"
+        f"❌ ناموفق: {failed}",
+        admin_home()
+    )
+
+
+# ==================================================
+# عکس‌ها
+# ==================================================
+
+def process_photo(user, chat, message):
+    if not user or not chat:
+        return
+
+    state, payload = state_payload(user)
+
+    if state == "admin_product_intake_collect":
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+
+        photos = message.get("photo") or []
+        if not photos:
+            send(chat, "تصویر معتبر دریافت نشد.")
+            return
+
+        file_id = str(photos[-1].get("file_id") or "").strip()
+        if not file_id:
+            send(chat, "شناسه تصویر معتبر نیست.")
+            return
+
+        images = payload.setdefault("images", [])
+        if file_id not in images:
+            if len(images) >= 10:
+                send(chat, "حداکثر ۱۰ تصویر برای هر محصول پذیرفته می‌شود.")
+                return
+            images.append(file_id)
+
+        incoming_caption = message.get("caption")
+        if not payload.get("caption") and incoming_caption is not None:
+            payload["caption"] = str(incoming_caption)
+
+        if len(images) == 1 and not payload.get("caption"):
+            send(chat, "عکس اول باید همراه کپشن اصلی محصول باشد. این عکس ثبت نشد؛ دوباره همراه کپشن بفرست.")
+            images.clear()
+            return
+
+        set_admin_state(user, "admin_product_intake_collect", payload)
+        send(chat, f"✅ تصویر {len(images)} دریافت شد. عکس‌های دیگر را بفرست یا «پایان تصاویر» را ارسال کن.")
+        return
+
+    if state == "support":
+        photos = message.get("photo") or []
+
+        if not photos:
+            send(chat, "عکس معتبر دریافت نشد.")
+            return
+
+        file_id = photos[-1].get("file_id")
+
+        customer = db.get_customer_profile(user) or {}
+
+        full_name = (
+            f"{customer.get('first_name') or '-'} "
+            f"{customer.get('last_name') or ''}"
+        ).strip()
+
+        try:
+            api.send_photo(
+                config.ADMIN_ID,
+                file_id,
+                caption=(
+                    "🎧 پیام تصویری جدید پشتیبانی\n\n"
+                    f"👤 مشتری: {full_name}\n"
+                    f"🆔 شناسه: {user}\n"
+                    f"📱 شماره: {customer.get('phone') or '-'}"
+                ),
+                keyboard=inline([[{
+                    "text": "💬 پاسخ به مشتری",
+                    "callback_data": f"support_reply:{int(user)}"
+                }]])
+            )
+
+            clear_state(user)
+
+            send(
+                chat,
+                "✅ تصویر شما برای مدیر فروشگاه ارسال شد.",
+                main_menu()
+            )
+
+        except Exception:
+            log.exception("Support photo delivery failed")
+            send(chat, "❌ ارسال تصویر ناموفق بود.")
+
+        return
+
+    if state == "admin_broadcast_photo":
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+
+        photos = message.get("photo") or []
+
+        if not photos:
+            send(chat, "تصویر معتبر ارسال کنید.")
+            return
+
+        file_id = photos[-1].get("file_id")
+
+        payload["photo_file_id"] = file_id
+
+        db.set_state(
+            user,
+            "admin_broadcast_caption",
+            payload
+        )
+
+        send(
+            chat,
+            "📝 متن پیام را ارسال کنید.\n\n"
+            "برای پیام بدون متن، - بفرستید."
+        )
+
+        return
+
+    # ----------------------------------------------
+    # عکس محصول
+    # ----------------------------------------------
+
+    if state == "admin_add_photo":
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+
+        photos = message.get("photo") or []
+
+        if not photos:
+            send(chat, "عکس محصول را ارسال کنید.")
+            return
+
+        file_id = photos[-1].get("file_id")
+
+        try:
+            product_id = db.add_product(
+                payload["title"],
+                payload["variant"],
+                payload["price"],
+                payload["stock"],
+                payload.get("description", ""),
+                category=payload.get("category", "other"),
+                attributes=payload.get("attributes", {})
+            )
+
+            db.update_product(
+                product_id,
+                image_file_id=file_id
+            )
+
+            variant_id = payload.get("variant_id")
+
+            if variant_id and payload.get("variant_attributes"):
+                db.update_variant(
+                    variant_id,
+                    attributes=payload["variant_attributes"]
+                )
+
+        except TypeError:
+            # سازگاری با db.py قدیمی
+            try:
+                product_id = db.add_product(
+                    payload["title"],
+                    payload["variant"],
+                    payload["price"],
+                    payload["stock"],
+                    payload.get("description", "")
+                )
+
+                db.update_product(
+                    product_id,
+                    image_file_id=file_id
+                )
+
+            except Exception:
+                log.exception("Legacy product creation failed")
+                send(chat, "ثبت محصول ناموفق بود.")
+                return
+
+        except Exception:
+            log.exception("Product creation failed")
+            send(chat, "ثبت محصول ناموفق بود.")
+            return
+
+        clear_state(user)
+
+        db.admin_log(
+            user,
+            "add_product",
+            f"product_id={product_id}"
+        )
+
+        send(
+            chat,
+            "✅ محصول با همه مشخصات ثبت شد.\n\n"
+            "حالا می‌توانید آن را از مدیریت محصولات منتشر کنید.",
+            admin_home()
+        )
+
+        return
+
+    # ----------------------------------------------
+    # رسید
+    # ----------------------------------------------
+
+    if state != "receipt":
+        return
+
+    order_id = payload.get("order_id")
+
+    if not order_id:
+        clear_state(user)
+        send(chat, "اطلاعات سفارش ناقص است.")
+        return
+
+    photos = message.get("photo") or []
+
+    if not photos:
+        send(chat, "تصویر رسید معتبر دریافت نشد.")
+        return
+
+    order = db.get_order(order_id)
+
+    if not order or safe_int(order.get("user_id")) != safe_int(user):
+        clear_state(user)
+        send(chat, "سفارش معتبر نیست.")
+        return
+
+    if order.get("payment_status") in ("approved", "rejected"):
+        clear_state(user)
+        send(chat, "وضعیت پرداخت قبلاً مشخص شده است.")
+        return
+
+    file_id = photos[-1].get("file_id")
+
+    try:
+        saved = db.submit_receipt(
+            order_id,
+            user,
+            file_id
+        )
+    except Exception:
+        log.exception("Receipt save failed")
+        send(chat, "ذخیره رسید ناموفق بود.")
+        return
+
+    if not saved:
+        send(chat, "ثبت رسید انجام نشد.")
+        return
+
+    details = (
+        f"🧾 رسید پرداخت جدید\n"
+        f"شماره سفارش: {order_id}\n"
+        f"شناسه مشتری: {user}\n"
+        f"مبلغ: {money(order.get('final_total') or order.get('total'))}\n"
+        f"گیرنده: {order.get('recipient_name') or '-'}\n"
+        f"تلفن: {order.get('phone') or '-'}\n"
+        f"کد پستی: {order.get('postal_code') or '-'}\n"
+        f"نشانی: {order.get('address') or '-'}"
+    )
+
+    try:
+        send(
+            config.ADMIN_ID,
+            details,
+            admin_order_menu(order_id)
+        )
+
+        api.send_photo(
+            config.ADMIN_ID,
+            file_id,
+            "تصویر رسید پرداخت"
+        )
+
+    except Exception:
+        log.exception("Receipt notification failed")
+
+    clear_state(user)
+
+    send(
+        chat,
+        "✅ رسید شما ثبت شد و برای بررسی مدیر ارسال شد.",
+        main_menu()
+    )
+
+
+# ==================================================
+# ورود مدیریت
+# ==================================================
+
+def begin_admin_login(user, chat):
+    if not config.ADMIN_PASSWORD_HASH:
+        send(chat, "رمز مدیریت تنظیم نشده است.")
+        return
+
+    security = db.admin_security(user)
+
+    locked_until = safe_int(
+        security.get("locked_until")
+    )
+
+    if locked_until > time.time():
+        send(
+            chat,
+            f"ورود موقتاً قفل است. "
+            f"{int(locked_until - time.time())} ثانیه باقی مانده."
+        )
+        return
+
+    db.set_state(user, "admin_pin", {})
+
+    send(chat, "رمز شش‌رقمی مدیریت را وارد کنید:")
+
+
+def verify_pin(user, chat, text):
+    if safe_int(user) != safe_int(config.ADMIN_ID):
+        clear_state(user)
+        send(chat, "شما اجازه دسترسی به مدیریت را ندارید.")
+        return
+
+    normalized = normalize_digits(text)
+
+    if (
+        len(normalized) != 6
+        or not normalized.isascii()
+        or not normalized.isdigit()
+    ):
+        security = db.failed_admin_login(user)
+
+        if security.get("locked"):
+            clear_state(user)
+            send(chat, "ورود برای ۲۰ دقیقه قفل شد.")
+        else:
+            send(
+                chat,
+                f"رمز باید شش رقم باشد. "
+                f"تلاش: {security.get('attempts', 0)}/3"
+            )
+
+        return
+
+    try:
+        valid = verify_admin_hash(
+            normalized,
+            config.ADMIN_PASSWORD_HASH
+        )
+
+    except Exception:
+        clear_state(user)
+        send(chat, "تنظیمات رمز مدیریت معتبر نیست.")
+        return
+
+    if not valid:
+        security = db.failed_admin_login(user)
+
+        if security.get("locked"):
+            clear_state(user)
+            send(chat, "تلاش‌های ناموفق زیاد شد. ورود قفل شد.")
+        else:
+            send(
+                chat,
+                f"رمز اشتباه است. "
+                f"تلاش: {security.get('attempts', 0)}/3"
+            )
+
+        return
+
+    db.admin_login_ok(user)
+    clear_state(user)
+
+    db.admin_log(
+        user,
+        "admin_login",
+        "ورود موفق"
+    )
+
+    send(chat, "✅ ورود موفق بود.", admin_home())
+
+
+# ==================================================
+# مدیریت محصولات
+# ==================================================
+
+def show_admin_products(chat):
+    products = db.list_products(active_only=False)
+
+    if not products:
+        send(chat, "محصولی ثبت نشده است.", admin_home())
+        return
+
+    rows = []
+
+    for product in products:
+        status = "فعال" if product.get("active") else "غیرفعال"
+        category = product_category(product)
+
+        rows.append([{
+            "text": (
+                f"{category} | "
+                f"{product['title']} | "
+                f"{status}"
+            ),
+            "callback_data": f"admin_product:{product['id']}"
+        }])
+
+    rows.append([{
+        "text": "🔙 بازگشت",
+        "callback_data": "admin_home"
+    }])
+
+    send(
+        chat,
+        "📦 مدیریت محصولات\n\n"
+        "محصول موردنظر را انتخاب کنید:",
+        inline(rows)
+    )
+
+
+def show_admin_product(chat, product_id):
+    product = db.get_product(product_id)
+
+    if not product:
+        send(chat, "محصول پیدا نشد.")
+        return
+
+    status = "فعال" if product.get("active") else "غیرفعال"
+
+    attrs = product_attributes_text(product)
+
+    text = (
+        f"📦 {product['title']}\n\n"
+        f"دسته‌بندی: {product_category(product)}\n"
+        f"وضعیت: {status}\n\n"
+        f"📝 توضیحات:\n"
+        f"{product.get('description') or '-'}\n\n"
+        f"{attrs}"
+    )
+
+    menu = admin_product_menu(
+        product_id,
+        bool(product.get("active"))
+    )
+
+    menu_rows = menu.setdefault(
+        "inline_keyboard",
+        []
+    )
+
+    menu_rows.insert(0, [{
+        "text": "📣 انتشار در کانال",
+        "callback_data": f"publish_product:{product_id}"
+    }])
+
+    menu_rows.insert(1, [{
+        "text": "🧩 ویژگی‌های محصول",
+        "callback_data": f"edit_product_attrs:{product_id}"
+    }])
+
+    send(chat, text, menu)
+
+
+
+def publish_product_to_channel(user, chat, product_id):
+    product = db.get_product(product_id)
+
+    if not product:
+        send(chat, "محصول پیدا نشد.")
+        return
+
+    if not product.get("active"):
+        send(chat, "محصول غیرفعال است.")
+        return
+
+    try:
+        image_ids = db.get_product_images(product_id)
+    except Exception:
+        log.exception("Product images lookup failed")
+        image_ids = [str(product.get("image_file_id") or "").strip()]
+
+    image_ids = [
+        str(item).strip()
+        for item in image_ids
+        if str(item).strip()
+    ]
+
+    if not image_ids:
+        send(chat, "برای محصول تصویری ثبت نشده است.")
+        return
+
+    options = db.get_variants(product_id, active_only=True)
+    if not options:
+        send(chat, "محصول تنوع فعال ندارد.")
+        return
+
+    bot_username = str(
+        getattr(config, "BOT_USERNAME", "")
+    ).strip().lstrip("@")
+
+    if not bot_username:
+        send(chat, "BOT_USERNAME در config.py تنظیم نشده است.")
+        return
+
+    product_url = (
+        f"https://ble.ir/{bot_username}"
+        f"?start=product_{int(product_id)}"
+    )
+
+    keyboard = inline([[
+        {"text": "🛒 خرید", "url": product_url}
+    ]])
+
+    original_caption = str(
+        product.get("original_caption")
+        or product.get("description")
+        or ""
+    )
+
+    try:
+        # ساخت آلبوم تصاویر
+        api.send_photo(
+    config.CHANNEL_ID,
+    image_ids[0],
+    original_caption,
+    keyboard
+)
+
+    except Exception:
+        log.exception("Channel album publication failed")
+        send(
+            chat,
+            "انتشار آلبوم ناموفق بود. قبل از تلاش دوباره کانال را بررسی کن."
+        )
+        return
+
+    db.admin_log(
+        user,
+        "publish_product",
+        f"product_id={product_id}"
+    )
+
+    send(chat, "✅ آلبوم تصاویر محصول منتشر شد.")
+
+
+
+def show_admin_variants(chat, product_id):
+    options = db.get_variants(
+        product_id,
+        active_only=False
+    )
+
+    if not options:
+        send(
+            chat,
+            "برای این محصول تنوعی ثبت نشده است."
+        )
+        return
+
+    rows = []
+
+    for item in options:
+        status = "فعال" if item.get("active") else "غیرفعال"
+
+        rows.append([{
+            "text": (
+                f"{item['title']} | "
+                f"{money(item['price'])} | "
+                f"موجودی {item['stock']} | "
+                f"{status}"
+            ),
+            "callback_data": f"admin_variant:{item['id']}"
+        }])
+
+    rows.append([{
+        "text": "➕ افزودن تنوع",
+        "callback_data": f"add_variant:{product_id}"
+    }])
+
+    rows.append([{
+        "text": "🔙 بازگشت",
+        "callback_data": f"admin_product:{product_id}"
+    }])
+
+    send(
+        chat,
+        "🧩 تنوع‌های محصول:",
+        inline(rows)
+    )
+
+
+def show_admin_variant(chat, variant_id):
+    item = db.get_variant(variant_id)
+
+    if not item:
+        send(chat, "تنوع پیدا نشد.")
+        return
+
+    attrs = variant_attributes_text(item)
+
+    text = (
+        f"🧩 {item['title']}\n\n"
+        f"💰 قیمت: {money(item['price'])}\n"
+        f"📦 موجودی: {item['stock']}\n"
+        f"📌 وضعیت: {'فعال' if item.get('active') else 'غیرفعال'}\n"
+    )
+
+    if attrs:
+        text += f"\n📋 ویژگی‌های تنوع:\n{attrs}"
+
+    send(
+        chat,
+        text,
+        inline([
+            [{
+                "text": "✏️ تغییر نام",
+                "callback_data": f"variant_title:{variant_id}"
+            }],
+            [{
+                "text": "💰 تغییر قیمت",
+                "callback_data": f"variant_price:{variant_id}"
+            }],
+            [{
+                "text": "📦 تغییر موجودی",
+                "callback_data": f"variant_stock:{variant_id}"
+            }],
+            [{
+                "text": "🎨 تغییر ویژگی‌ها",
+                "callback_data": f"variant_attrs:{variant_id}"
+            }],
+            [{
+                "text": "🔙 بازگشت",
+                "callback_data": "admin_products"
+            }]
+        ])
+    )
+
+
+# ==================================================
+# تنظیمات ارسال
+# ==================================================
+
+def get_shipping_cost(method):
+    if method not in ("post", "tipax"):
+        return 0
+
+    raw = db.get_setting(
+        f"shipping_cost_{method}"
+    )
+
+    if raw is None:
+        return 0
+
+    normalized = normalize_digits(
+        str(raw)
+    ).strip()
+
+    if not normalized.isascii() or not normalized.isdigit():
+        return 0
+
+    return int(normalized)
+
+
+def show_shipping_settings(chat):
+    post_cost = get_shipping_cost("post")
+    tipax_cost = get_shipping_cost("tipax")
+
+    send(
+        chat,
+        "🚚 تنظیمات ارسال\n\n"
+        f"📮 پست پیشتاز: {money(post_cost)}\n"
+        f"📦 تیپاکس: {money(tipax_cost)}",
+        inline([
+            [{
+                "text": "✏️ تغییر هزینه پست",
+                "callback_data": "shipping_edit:post"
+            }],
+            [{
+                "text": "✏️ تغییر هزینه تیپاکس",
+                "callback_data": "shipping_edit:tipax"
+            }],
+            [{
+                "text": "🔙 بازگشت",
+                "callback_data": "admin_home"
+            }]
+        ])
+    )
+
+
+# ==================================================
+# مراحل مدیریت
+# ==================================================
+
+def process_admin_state(user, chat, text, state, payload):
+    if not admin_required(user):
+        clear_state(user)
+        send(chat, "نشست مدیریت منقضی شده است.")
+        return True
+
+    # ----------------------------------------------
+    # پاسخ پشتیبانی
+    # ----------------------------------------------
+
+    if state == "admin_product_intake_collect":
+        if text in ("پایان تصاویر", "اتمام تصاویر", "تمام تصاویر"):
+            finish_product_intake_images(user, chat, payload)
+        else:
+            send(chat, "عکس‌های محصول را ارسال کن؛ برای پایان، «پایان تصاویر» را بفرست.")
+        return True
+
+    if state == "admin_product_intake_price":
+        price = parse_positive_int(text)
+        if price is None:
+            send(chat, "قیمت معتبر نیست. مبلغ را فقط به تومان و به‌صورت عدد مثبت وارد کن.")
+            return True
+        payload["price"] = price
+        set_admin_state(user, "admin_product_intake_stock", payload)
+        send(chat, "موجودی اولیه محصول را وارد کن:")
+        return True
+
+    if state == "admin_product_intake_stock":
+        normalized = normalize_digits(text).strip()
+        if not normalized.isascii() or not normalized.isdigit():
+            send(chat, "موجودی باید عدد صحیح و غیرمنفی باشد.")
+            return True
+        payload["stock"] = int(normalized)
+        show_product_intake_preview(user, chat, payload)
+        return True
+
+    if state == "admin_product_intake_preview":
+        send(chat, "برای ثبت یا لغو، از دکمه‌های پیش‌نمایش استفاده کن.")
+        return True
+
+    if state == "admin_support_reply":
+        customer_id = safe_int(
+            payload.get("customer_id")
+        )
+
+        if not customer_id:
+            clear_state(user)
+            send(chat, "شناسه مشتری نامعتبر است.")
+            return True
+
+        if not text:
+            send(chat, "متن پاسخ خالی است.")
+            return True
+
+        try:
+            api.send(
+                customer_id,
+                "💬 پاسخ پشتیبانی مدیر فروشگاه:\n\n" + text,
+                main_menu()
+            )
+
+            clear_state(user)
+
+            db.admin_log(
+                user,
+                "support_reply",
+                f"customer_id={customer_id}"
+            )
+
+            send(
+                chat,
+                "✅ پاسخ ارسال شد.",
+                admin_home()
+            )
+
+        except Exception:
+            log.exception("Support reply failed")
+            send(chat, "ارسال پاسخ ناموفق بود.")
+
+        return True
+
+    # ----------------------------------------------
+    # انتشار عمومی
+    # ----------------------------------------------
+
+    if state == "admin_broadcast_caption":
+        payload["caption"] = (
+            ""
+            if text == "-"
+            else text
+        )
+
+        show_broadcast_preview(
+            user,
+            chat,
+            payload
+        )
+
+        return True
+
+    if state == "admin_broadcast_confirm":
+        send(
+            chat,
+            "از دکمه‌های پیش‌نمایش استفاده کنید."
+        )
+        return True
+
+    # ----------------------------------------------
+    # افزودن محصول
+    # ----------------------------------------------
+
+    if state == "admin_add_title":
+        if len(text) < 2:
+            send(chat, "نام محصول معتبر نیست.")
+            return True
+
+        payload["title"] = text
+
+        db.set_state(
+            user,
+            "admin_add_category",
+            payload
+        )
+
+        send(
+            chat,
+            "دسته‌بندی محصول را انتخاب کنید:",
+            category_keyboard()
+        )
+
+        return True
+
+    if state == "admin_add_description":
+        payload["description"] = (
+            ""
+            if text == "-"
+            else text
+        )
+
+        category = payload.get(
+            "category",
+            "other"
+        )
+
+        fields = PRODUCT_ATTRIBUTE_FIELDS.get(
+            category,
+            []
+        )
+
+        if fields:
+            payload["attribute_index"] = 0
+
+            db.set_state(
+                user,
+                "admin_add_product_attr",
+                payload
+            )
+
+            key, title = fields[0]
+
+            send(
+                chat,
+                f"📋 ویژگی «{title}» را وارد کنید.\n\n"
+                "برای ثبت‌نکردن این ویژگی، - بفرستید."
+            )
+
+        else:
+            db.set_state(
+                user,
+                "admin_add_variant",
+                payload
+            )
+
+            send(
+                chat,
+                "نام تنوع محصول را وارد کنید.\n\n"
+                "مثال: مشکی XL"
+            )
+
+        return True
+
+    # ----------------------------------------------
+    # ویژگی‌های محصول
+    # ----------------------------------------------
+
+    if state == "admin_add_product_attr":
+        category = payload.get(
+            "category",
+            "other"
+        )
+
+        fields = PRODUCT_ATTRIBUTE_FIELDS.get(
+            category,
+            []
+        )
+
+        index = safe_int(
+            payload.get("attribute_index")
+        )
+
+        if index >= len(fields):
+            db.set_state(
+                user,
+                "admin_add_variant",
+                payload
+            )
+
+            send(
+                chat,
+                "نام اولین تنوع محصول را وارد کنید:"
+            )
+
+            return True
+
+        key, title = fields[index]
+
+        if text != "-":
+            payload.setdefault(
+                "attributes",
+                {}
+            )
+
+            payload["attributes"][title] = text
+
+        index += 1
+
+        if index < len(fields):
+            payload["attribute_index"] = index
+
+            db.set_state(
+                user,
+                "admin_add_product_attr",
+                payload
+            )
+
+            next_key, next_title = fields[index]
+
+            send(
+                chat,
+                f"📋 ویژگی «{next_title}» را وارد کنید.\n\n"
+                "برای ثبت‌نکردن، - بفرستید."
+            )
+
+        else:
+            db.set_state(
+                user,
+                "admin_add_variant",
+                payload
+            )
+
+            send(
+                chat,
+                "نام اولین تنوع محصول را وارد کنید.\n\n"
+                "مثال: مشکی XL"
+            )
+
+        return True
+
+    if state == "admin_add_variant":
+        if not text:
+            send(chat, "نام تنوع را وارد کنید.")
+            return True
+
+        payload["variant"] = text
+        payload["variant_attributes"] = {}
+
+        category = payload.get(
+            "category",
+            "other"
+        )
+
+        fields = VARIANT_ATTRIBUTE_FIELDS.get(
+            category,
+            []
+        )
+
+        if fields:
+            payload["variant_attr_index"] = 0
+
+            db.set_state(
+                user,
+                "admin_add_variant_attr",
+                payload
+            )
+
+            _, title = fields[0]
+
+            send(
+                chat,
+                f"ویژگی «{title}» این تنوع را وارد کنید.\n\n"
+                "برای ثبت‌نکردن، - بفرستید."
+            )
+
+        else:
+            db.set_state(
+                user,
+                "admin_add_price",
+                payload
+            )
+
+            send(
+                chat,
+                "قیمت تنوع را به تومان وارد کنید:"
+            )
+
+        return True
+
+    if state == "admin_add_variant_attr":
+        category = payload.get(
+            "category",
+            "other"
+        )
+
+        fields = VARIANT_ATTRIBUTE_FIELDS.get(
+            category,
+            []
+        )
+
+        index = safe_int(
+            payload.get("variant_attr_index")
+        )
+
+        if index >= len(fields):
+            db.set_state(
+                user,
+                "admin_add_price",
+                payload
+            )
+
+            send(
+                chat,
+                "قیمت تنوع را به تومان وارد کنید:"
+            )
+
+            return True
+
+        key, title = fields[index]
+
+        if text != "-":
+            payload.setdefault(
+                "variant_attributes",
+                {}
+            )
+
+            payload["variant_attributes"][title] = text
+
+        index += 1
+
+        if index < len(fields):
+            payload["variant_attr_index"] = index
+
+            db.set_state(
+                user,
+                "admin_add_variant_attr",
+                payload
+            )
+
+            _, next_title = fields[index]
+
+            send(
+                chat,
+                f"ویژگی «{next_title}» را وارد کنید.\n\n"
+                "برای رد کردن، - بفرستید."
+            )
+
+        else:
+            db.set_state(
+                user,
+                "admin_add_price",
+                payload
+            )
+
+            send(
+                chat,
+                "قیمت تنوع را به تومان وارد کنید:"
+            )
+
+        return True
+
+    if state == "admin_add_price":
+        price = parse_positive_int(text)
+
+        if price is None:
+            send(chat, "قیمت باید عدد مثبت باشد.")
+            return True
+
+        payload["price"] = price
+
+        db.set_state(
+            user,
+            "admin_add_stock",
+            payload
+        )
+
+        send(
+            chat,
+            "موجودی اولیه را وارد کنید:"
+        )
+
+        return True
+
+    if state == "admin_add_stock":
+        normalized = normalize_digits(text).strip()
+
+        if (
+            not normalized.isascii()
+            or not normalized.isdigit()
+        ):
+            send(
+                chat,
+                "موجودی باید عدد صحیح و غیرمنفی باشد."
+            )
+            return True
+
+        payload["stock"] = int(normalized)
+
+        db.set_state(
+            user,
+            "admin_add_photo",
+            payload
+        )
+
+        send(
+            chat,
+            "حالا عکس محصول را ارسال کنید."
+        )
+
+        return True
+
+    # ----------------------------------------------
+    # ویرایش محصول
+    # ----------------------------------------------
+
+    if state == "admin_edit_product_title":
+        if len(text) < 2:
+            send(chat, "نام محصول معتبر نیست.")
+            return True
+
+        payload["title"] = text
+
+        db.set_state(
+            user,
+            "admin_edit_product_desc",
+            payload
+        )
+
+        send(
+            chat,
+            "توضیحات جدید را وارد کنید.\n"
+            "برای خالی‌کردن، - بفرستید."
+        )
+
+        return True
+
+    if state == "admin_edit_product_desc":
+        description = (
+            ""
+            if text == "-"
+            else text
+        )
+
+        ok = db.update_product(
+            payload["product_id"],
+            title=payload["title"],
+            description=description
+        )
+
+        clear_state(user)
+
+        send(
+            chat,
+            "✅ مشخصات محصول ویرایش شد."
+            if ok
+            else "❌ ویرایش انجام نشد.",
+            admin_home()
+        )
+
+        return True
+
+    if state == "admin_edit_product_attrs":
+        attrs = parse_attributes_text(text)
+
+        if not attrs and text != "-":
+            send(
+                chat,
+                "فرمت ویژگی‌ها درست نیست.\n\n"
+                "مثال:\n"
+                "برند: نایک\n"
+                "مدل: Air Max\n"
+                "جنس: پنبه"
+            )
+            return True
+
+        if text == "-":
+            attrs = {}
+
+        ok = db.update_product(
+            payload["product_id"],
+            attributes=attrs
+        )
+
+        clear_state(user)
+
+        send(
+            chat,
+            "✅ ویژگی‌های محصول ذخیره شد."
+            if ok
+            else "❌ ذخیره ویژگی‌ها ناموفق بود.",
+            admin_home()
+        )
+
+        return True
+
+    # ----------------------------------------------
+    # ویژگی‌های تنوع
+    # ----------------------------------------------
+
+    if state == "admin_variant_attrs":
+        attrs = parse_attributes_text(text)
+
+        if not attrs and text != "-":
+            send(
+                chat,
+                "فرمت ویژگی‌ها درست نیست.\n\n"
+                "مثال:\n"
+                "سایز: XL\n"
+                "رنگ: مشکی"
+            )
+            return True
+
+        if text == "-":
+            attrs = {}
+
+        ok = db.update_variant(
+            payload["variant_id"],
+            attributes=attrs
+        )
+
+        clear_state(user)
+
+        send(
+            chat,
+            "✅ ویژگی‌های تنوع ذخیره شد."
+            if ok
+            else "❌ ذخیره ویژگی‌ها ناموفق بود.",
+            admin_home()
+        )
+
+        return True
+
+    # ----------------------------------------------
+    # افزودن تنوع جدید
+    # ----------------------------------------------
+
+    if state == "admin_new_variant_title":
+        if not text:
+            send(chat, "نام تنوع را وارد کنید.")
+            return True
+
+        payload["title"] = text
+        db.set_state(
+            user,
+            "admin_new_variant_price",
+            payload
+        )
+
+        send(
+            chat,
+            "قیمت تنوع را وارد کنید:"
+        )
+
+        return True
+
+    if state == "admin_new_variant_price":
+        price = parse_positive_int(text)
+
+        if price is None:
+            send(chat, "قیمت نامعتبر است.")
+            return True
+
+        payload["price"] = price
+
+        db.set_state(
+            user,
+            "admin_new_variant_stock",
+            payload
+        )
+
+        send(chat, "موجودی تنوع را وارد کنید:")
+        return True
+
+    if state == "admin_new_variant_stock":
+        normalized = normalize_digits(text).strip()
+
+        if not normalized.isascii() or not normalized.isdigit():
+            send(chat, "موجودی باید عدد صحیح باشد.")
+            return True
+
+        payload["stock"] = int(normalized)
+
+        db.set_state(
+            user,
+            "admin_new_variant_attrs",
+            payload
+        )
+
+        send(
+            chat,
+            "ویژگی‌های تنوع را وارد کنید.\n\n"
+            "مثال:\n"
+            "سایز: XL\n"
+            "رنگ: مشکی\n\n"
+            "برای بدون ویژگی، - بفرستید."
+        )
+
+        return True
+
+    if state == "admin_new_variant_attrs":
+        attrs = parse_attributes_text(text)
+
+        if text == "-":
+            attrs = {}
+
+        try:
+            db.add_variant(
+                payload["product_id"],
+                payload["title"],
+                payload["price"],
+                payload["stock"],
+                attrs
+            )
+
+        except Exception:
+            log.exception("Add variant failed")
+            send(chat, "افزودن تنوع ناموفق بود.")
+            return True
+
+        clear_state(user)
+
+        send(
+            chat,
+            "✅ تنوع جدید اضافه شد.",
+            admin_home()
+        )
+
+        return True
+
+    # ----------------------------------------------
+    # ویرایش تنوع
+    # ----------------------------------------------
+
+    if state in (
+        "admin_variant_title",
+        "admin_variant_price",
+        "admin_variant_stock"
+    ):
+        variant_id = payload.get("variant_id")
+        field = payload.get("field")
+
+        if field == "title":
+            if not text:
+                send(chat, "نام تنوع خالی است.")
+                return True
+
+            value = text
+
+        else:
+            normalized = normalize_digits(text).strip()
+
+            if (
+                not normalized.isascii()
+                or not normalized.isdigit()
+            ):
+                send(chat, "مقدار باید عددی باشد.")
+                return True
+
+            value = int(normalized)
+
+            if field == "price" and value <= 0:
+                send(chat, "قیمت باید بیشتر از صفر باشد.")
+                return True
+
+        try:
+            ok = db.update_variant(
+                variant_id,
+                **{field: value}
+            )
+
+        except Exception:
+            log.exception("Variant update failed")
+            send(chat, "ذخیره تغییر ناموفق بود.")
+            return True
+
+        clear_state(user)
+
+        send(
+            chat,
+            "✅ تغییر ذخیره شد."
+            if ok
+            else "❌ تغییر ذخیره نشد.",
+            admin_home()
+        )
+
+        return True
+
+    # ----------------------------------------------
+    # پرداخت
+    # ----------------------------------------------
+
+    if state == "admin_payment":
+        if not text:
+            send(chat, "اطلاعات پرداخت نمی‌تواند خالی باشد.")
+            return True
+
+        db.set_setting(
+            "payment_info",
+            text
+        )
+
+        clear_state(user)
+
+        db.admin_log(
+            user,
+            "payment_settings",
+            "تغییر اطلاعات پرداخت"
+        )
+
+        send(
+            chat,
+            "✅ اطلاعات پرداخت ذخیره شد.",
+            admin_home()
+        )
+
+        return True
+
+    # ----------------------------------------------
+    # ارسال
+    # ----------------------------------------------
+
+    if state in (
+        "admin_shipping_post",
+        "admin_shipping_tipax"
+    ):
+        normalized = normalize_digits(text).strip()
+
+        if (
+            not normalized.isascii()
+            or not normalized.isdigit()
+        ):
+            send(chat, "هزینه ارسال باید عدد باشد.")
+            return True
+
+        method = (
+            "post"
+            if state == "admin_shipping_post"
+            else "tipax"
+        )
+
+        cost = int(normalized)
+
+        db.set_setting(
+            f"shipping_cost_{method}",
+            str(cost)
+        )
+
+        clear_state(user)
+
+        send(
+            chat,
+            "✅ هزینه ارسال ذخیره شد.",
+            admin_home()
+        )
+
+        return True
+
+    return False
+
+
+# ==================================================
+# پیام‌های متنی
+# ==================================================
+
+def process_message(message):
+    user = get_user(message)
+    chat = get_chat(message)
+    text = (message.get("text") or "").strip()
+
+    if not user or not chat:
+        return
+
+    # ----------------------------------------------
+    # شروع
+    # ----------------------------------------------
+
+    if text.startswith("/start"):
+        register_started_user(user)
+
+        parts = text.split(maxsplit=1)
+        payload = parts[1] if len(parts) > 1 else ""
+
+        state, _ = state_payload(user)
+
+        if state != "receipt":
+            clear_state(user)
+
+        if payload.startswith("product_"):
+            try:
+                product_id = int(
+                    payload.split("_", 1)[1]
+                )
+
+                show_product(
+                    chat,
+                    product_id
+                )
+
+            except (ValueError, IndexError):
+                send(
+                    chat,
+                    "لینک محصول معتبر نیست.",
+                    main_menu()
+                )
+
+            return
+
+        send(
+            chat,
+            f"به {config.STORE_TITLE} خوش آمدید.",
+            main_menu()
+        )
+
+        return
+
+    # ----------------------------------------------
+    # لغو
+    # ----------------------------------------------
+
+    if text == "/cancel":
+        state, _ = state_payload(user)
+
+        if state == "receipt":
+            send(
+                chat,
+                "برای تکمیل سفارش باید رسید را ارسال کنید."
+            )
+            return
+
+        clear_state(user)
+
+        send(
+            chat,
+            "عملیات لغو شد.",
+            main_menu()
+        )
+
+        return
+
+    # ----------------------------------------------
+    # State
+    # ----------------------------------------------
+
+    if process_customer_state(
+        user,
+        chat,
+        message
+    ):
+        return
+
+    # ----------------------------------------------
+    # ورود مدیریت
+    # ----------------------------------------------
+
+    if text in (
+        "/admin",
+        "🔐 ورود مدیریت"
+    ):
+        if admin_required(user):
+            send(
+                chat,
+                "پنل مدیریت:",
+                admin_home()
+            )
+        else:
+            begin_admin_login(
+                user,
+                chat
+            )
+
+        return
+
+    # ----------------------------------------------
+    # مدیریت
+    # ----------------------------------------------
+
+    if admin_required(user):
+
+        if text == "📥 ثبت محصول با کپشن":
+            begin_product_intake(user, chat)
+            return
+
+        if text == "➕ افزودن محصول":
+            db.set_state(
+                user,
+                "admin_add_title",
+                {}
+            )
+
+            send(
+                chat,
+                "نام محصول جدید را وارد کنید:"
+            )
+
+            return
+
+        if text == "📦 مدیریت محصولات":
+            show_admin_products(chat)
+            return
+
+        if text == "🧾 سفارش‌ها":
+            admin_orders(chat)
+            return
+
+        if text == "📊 گزارش فروش":
+            report = db.sales_report()
+
+            send(
+                chat,
+                "📊 گزارش فروش\n\n"
+                f"تعداد سفارش‌ها: "
+                f"{report.get('orders_count', 0)}\n"
+                f"مجموع فروش: "
+                f"{money(report.get('sales_total', 0))}",
+                admin_home()
+            )
+
+            return
+
+        if text == "💳 تنظیمات پرداخت":
+            db.set_state(
+                user,
+                "admin_payment",
+                {}
+            )
+
+            send(
+                chat,
+                "اطلاعات پرداخت جدید را ارسال کنید:"
+            )
+
+            return
+
+        if text == "🚚 تنظیمات ارسال":
+            show_shipping_settings(chat)
+            return
+
+        if text == "📢 انتشار پیام عمومی":
+            start_broadcast(
+                user,
+                chat
+            )
+            return
+
+        if text == "👥 مشتریان":
+            count = db.customers_count()
+
+            send(
+                chat,
+                f"تعداد مشتریان دارای سفارش: {count}",
+                admin_home()
+            )
+
+            return
+
+        if text == "🚪 خروج از مدیریت":
+            db.admin_logout(user)
+            clear_state(user)
+
+            db.admin_log(
+                user,
+                "admin_logout",
+                "خروج از مدیریت"
+            )
+
+            send(
+                chat,
+                "از پنل مدیریت خارج شدید.",
+                main_menu()
+            )
+
+            return
+
+    # ----------------------------------------------
+    # مشتری
+    # ----------------------------------------------
+
+    if text == "🛍 محصولات":
+        show_products(chat)
+        return
+
+    if text == "🧺 سبد خرید":
+        show_cart(user, chat)
+        return
+
+    if text == "📦 سفارش‌های من":
+        orders = db.get_user_orders(user)
+
+        if not orders:
+            send(chat, "هنوز سفارشی ثبت نکرده‌اید.")
+            return
+
+        for order in orders:
+            send(
+                chat,
+                f"سفارش شماره {order['id']}\n"
+                f"مبلغ: "
+                f"{money(order.get('final_total') or order.get('total'))}\n"
+                f"وضعیت پرداخت: "
+                f"{order.get('payment_status', '-')}"
+            )
+
+        return
+
+    if text == "👤 پروفایل":
+        show_customer_profile(
+            user,
+            chat
+        )
+        return
+
+    if text == "🔎 جستجو":
+        send(
+            chat,
+            "قابلیت جستجو هنوز تکمیل نشده است."
+        )
+        return
+
+    if text == "⭐ علاقه‌مندی‌ها":
+        send(
+            chat,
+            "فهرست علاقه‌مندی‌ها هنوز تکمیل نشده است."
+        )
+        return
+
+    if text == "🤝 پشتیبانی":
+        db.set_state(
+            user,
+            "support",
+            {}
+        )
+
+        send(
+            chat,
+            "🎧 پشتیبانی\n\n"
+            "پیامتان را ارسال کنید ، شنوای نظر همه عزیزان هستیم. \n"
+            "برای لغو، /cancel را بفرستید."
+        )
+
+        return
+
+    send(
+        chat,
+        "از منوی زیر استفاده کنید.",
+        main_menu()
+    )
+
+
+# ==================================================
+# Callback
+# ==================================================
+
+def process_callback(callback):
+    user = get_callback_user(callback)
+    callback_id = callback.get("id")
+    message = callback.get("message") or {}
+    chat = get_chat(message)
+    data = callback.get("data", "")
+
+    answer_callback(callback_id)
+
+    if not user or not chat:
+        return
+
+
+    if data in ("product_intake_confirm", "product_intake_cancel"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+
+        state, payload = state_payload(user)
+        if state != "admin_product_intake_preview":
+            send(chat, "پیش‌نمایش منقضی شده است. دوباره محصول را ثبت کن.")
+            return
+
+        if data == "product_intake_cancel":
+            clear_state(user)
+            send(chat, "ثبت محصول لغو شد.", admin_home())
+            return
+
+        parsed = payload.get("parsed") or {}
+        try:
+            product_id = db.create_product_from_intake(
+                title=parsed.get("title") or "محصول جدید",
+                description=payload.get("caption") or "",
+                original_caption=payload.get("caption") or "",
+                category=parsed.get("category") or "other",
+                attributes=parsed.get("attributes") or {},
+                variant_title="پیش‌فرض",
+                price=payload.get("price"),
+                stock=payload.get("stock", 0),
+                image_file_ids=payload.get("images") or []
+            )
+        except Exception:
+            log.exception("Caption product intake save failed")
+            send(chat, "ثبت محصول انجام نشد. اطلاعات را بررسی و دوباره تلاش کن.")
+            return
+
+        clear_state(user)
+        db.admin_log(user, "add_product_from_caption", f"product_id={product_id}")
+        send(
+            chat,
+            f"✅ محصول «{parsed.get('title') or 'محصول جدید'}» با {len(payload.get('images') or [])} تصویر ثبت شد."
+            "کپشن اصلی بدون تغییر ذخیره شد. برای اصلاح قیمت و موجودی، از مدیریت تنوع‌ها استفاده کن.",
+            admin_home()
+        )
+        return
+
+    # ----------------------------------------------
+    # عمومی
+    # ----------------------------------------------
+
+    if data == "menu":
+        send(
+            chat,
+            "منوی اصلی:",
+            main_menu()
+        )
+        return
+
+    if data == "cancel":
+        state, _ = state_payload(user)
+
+        if state == "receipt":
+            send(
+                chat,
+                "برای تکمیل سفارش باید رسید را ارسال کنید."
+            )
+            return
+
+        clear_state(user)
+
+        send(
+            chat,
+            "عملیات لغو شد.",
+            main_menu()
+        )
+
+        return
+
+    if data == "profile_edit":
+        begin_profile_edit(
+            user,
+            chat
+        )
+        return
+
+    state, _ = state_payload(user)
+
+    if state == "receipt":
+        send(
+            chat,
+            "ابتدا رسید سفارش را ارسال کنید."
+        )
+        return
+
+    # ----------------------------------------------
+    # دسته‌بندی محصول
+    # ----------------------------------------------
+
+    if data.startswith("add_category:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+
+        category = data.split(":", 1)[1]
+
+        if category not in CATEGORY_NAMES:
+            send(chat, "دسته‌بندی نامعتبر است.")
+            return
+
+        state, payload = state_payload(user)
+
+        if state != "admin_add_category":
+            send(chat, "این عملیات دیگر معتبر نیست.")
+            return
+
+        payload["category"] = category
+
+        db.set_state(
+            user,
+            "admin_add_description",
+            payload
+        )
+
+        send(
+            chat,
+            "توضیحات محصول را وارد کنید.\n\n"
+            "برای بدون توضیح، - بفرستید."
+        )
+
+        return
+
+    # ----------------------------------------------
+    # محصول
+    # ----------------------------------------------
+
+    if data.startswith("product:"):
+        try:
+            product_id = int(
+                data.split(":", 1)[1]
+            )
+
+            show_product(
+                chat,
+                product_id
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "محصول نامعتبر است.")
+
+        return
+
+    # ----------------------------------------------
+    # تنوع مشتری
+    # ----------------------------------------------
+
+    if data.startswith("variant:"):
+        try:
+            variant_id = int(
+                data.split(":", 1)[1]
+            )
+
+            item = db.get_variant(
+                variant_id
+            )
+
+            if not item or not item.get("active"):
+                send(chat, "این تنوع در دسترس نیست.")
+                return
+
+            product = db.get_product(
+                item["product_id"]
+            )
+
+            if not product or not product.get("active"):
+                send(chat, "این محصول در دسترس نیست.")
+                return
+
+            if safe_int(item.get("stock")) <= 0:
+                send(
+                    chat,
+                    "موجودی این تنوع تمام شده است."
+                )
+                return
+
+            attrs = variant_attributes_text(item)
+
+            text = (
+                f"🧩 {item['title']}\n"
+                f"💰 قیمت: {money(item['price'])}\n"
+                f"📦 موجودی: {item['stock']}\n"
+            )
+
+            if attrs:
+                text += (
+                    f"\n📋 ویژگی‌های این تنوع:\n"
+                    f"{attrs}\n"
+                )
+
+            text += "\nتعداد را انتخاب کنید:"
+
+            send(
+                chat,
+                text,
+                quantities(variant_id)
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "تنوع نامعتبر است.")
+
+        return
+
+    # ----------------------------------------------
+    # تعداد
+    # ----------------------------------------------
+
+    if data.startswith("qty:"):
+        try:
+            _, variant_id, quantity = data.split(":")
+
+            variant_id = int(variant_id)
+            quantity = int(quantity)
+
+            if quantity < 1 or quantity > 9:
+                send(chat, "تعداد نامعتبر است.")
+                return
+
+            item = db.get_variant(
+                variant_id
+            )
+
+            if not item or not item.get("active"):
+                send(chat, "این تنوع در دسترس نیست.")
+                return
+
+            if quantity > safe_int(
+                item.get("stock")
+            ):
+                send(chat, "موجودی کافی نیست.")
+                return
+
+            send(
+                chat,
+                f"تعداد: {quantity}\n"
+                f"قیمت: "
+                f"{money(item['price'] * quantity)}",
+                inline([
+                    [{
+                        "text": "🛒 افزودن به سبد",
+                        "callback_data":
+                            f"add:{variant_id}:{quantity}"
+                    }],
+                    [{
+                        "text": "🔙 بازگشت",
+                        "callback_data":
+                            f"variant:{variant_id}"
+                    }]
+                ])
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "درخواست نامعتبر است.")
+
+        return
+
+    # ----------------------------------------------
+    # سبد
+    # ----------------------------------------------
+
+    if data.startswith("add:"):
+        try:
+            _, variant_id, quantity = data.split(":")
+
+            variant_id = int(variant_id)
+            quantity = int(quantity)
+
+            item = db.get_variant(
+                variant_id
+            )
+
+            if not item or not item.get("active"):
+                send(chat, "این تنوع دیگر موجود نیست.")
+                return
+
+            if quantity > safe_int(
+                item.get("stock")
+            ):
+                send(chat, "موجودی کافی نیست.")
+                return
+
+            db.add_cart(
+                user,
+                variant_id,
+                quantity
+            )
+
+            send(
+                chat,
+                "✅ محصول به سبد خرید اضافه شد.",
+                main_menu()
+            )
+
+        except ValueError as exc:
+            send(chat, str(exc))
+
+        except Exception:
+            log.exception("Add to cart failed")
+            send(chat, "افزودن به سبد خرید ناموفق بود.")
+
+        return
+
+    if data == "checkout":
+        start_checkout(
+            user,
+            chat
+        )
+        return
+
+    if data.startswith("shipping:"):
+        shipping = data.split(":", 1)[1]
+
+        if shipping not in (
+            "post",
+            "tipax"
+        ):
+            send(chat, "روش ارسال نامعتبر است.")
+            return
+
+        begin_name(
+            user,
+            chat,
+            shipping
+        )
+
+        return
+
+    if data == "cart_clear":
+        db.clear_cart(user)
+
+        send(
+            chat,
+            "سبد خرید خالی شد.",
+            main_menu()
+        )
+
+        return
+
+    # ----------------------------------------------
+    # پشتیبانی
+    # ----------------------------------------------
+
+    if data.startswith("support_reply:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+
+        customer_id = safe_int(
+            data.split(":", 1)[1]
+        )
+
+        set_admin_state(
+            user,
+            "admin_support_reply",
+            {"customer_id": customer_id}
+        )
+
+        send(
+            chat,
+            f"💬 پاسخ مشتری {customer_id} را ارسال کنید."
+        )
+
+        return
+
+    # ----------------------------------------------
+    # انتشار عمومی
+    # ----------------------------------------------
+
+    if data == "broadcast_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+
+        state, payload = state_payload(user)
+
+        if state != "admin_broadcast_confirm":
+            send(
+                chat,
+                "این پیش‌نمایش دیگر معتبر نیست.",
+                admin_home()
+            )
+            return
+
+        execute_broadcast(
+            user,
+            chat,
+            payload
+        )
+
+        return
+
+    if data == "broadcast_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+
+        clear_state(user)
+
+        send(
+            chat,
+            "❌ انتشار لغو شد.",
+            admin_home()
+        )
+
+        return
+
+    # ==================================================
+    # مدیریت
+    # ==================================================
+
+    admin_prefixes = (
+        "admin_home",
+        "admin_products",
+        "admin_product:",
+        "publish_product:",
+        "admin_variant:",
+        "edit_product:",
+        "edit_product_attrs:",
+        "edit_variants:",
+        "variant_title:",
+        "variant_price:",
+        "variant_stock:",
+        "variant_attrs:",
+        "add_variant:",
+        "toggle_product:",
+        "confirm:",
+        "approve:",
+        "reject:",
+        "shipping_edit:"
+    )
+
+    if data.startswith(admin_prefixes):
+        if not admin_required(user):
+            send(
+                chat,
+                "دسترسی مدیریت معتبر نیست."
+            )
+            return
+
+    if data == "admin_home":
+        send(
+            chat,
+            "پنل مدیریت:",
+            admin_home()
+        )
+        return
+
+    if data == "admin_products":
+        show_admin_products(chat)
+        return
+
+    if data.startswith("admin_product:"):
+        try:
+            show_admin_product(
+                chat,
+                int(data.split(":", 1)[1])
+            )
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    if data.startswith("publish_product:"):
+        try:
+            publish_product_to_channel(
+                user,
+                chat,
+                int(data.split(":", 1)[1])
+            )
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    if data.startswith("edit_variants:"):
+        try:
+            show_admin_variants(
+                chat,
+                int(data.split(":", 1)[1])
+            )
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    # ----------------------------------------------
+    # ویرایش مشخصات محصول
+    # ----------------------------------------------
+
+    if data.startswith("edit_product:"):
+        try:
+            product_id = int(
+                data.split(":", 1)[1]
+            )
+
+            if not db.get_product(product_id):
+                send(chat, "محصول پیدا نشد.")
+                return
+
+            set_admin_state(
+                user,
+                "admin_edit_product_title",
+                {"product_id": product_id}
+            )
+
+            send(
+                chat,
+                "نام جدید محصول را وارد کنید:"
+            )
+
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    if data.startswith("edit_product_attrs:"):
+        try:
+            product_id = int(
+                data.split(":", 1)[1]
+            )
+
+            product = db.get_product(
+                product_id
+            )
+
+            if not product:
+                send(chat, "محصول پیدا نشد.")
+                return
+
+            old_attrs = attrs_to_text(
+                product.get("attributes")
+                or product.get("attributes_json")
+                or {}
+            )
+
+            set_admin_state(
+                user,
+                "admin_edit_product_attrs",
+                {"product_id": product_id}
+            )
+
+            send(
+                chat,
+                "📋 ویژگی‌های محصول را ارسال کنید.\n\n"
+                "فرمت:\n"
+                "برند: نایک\n"
+                "مدل: Air Max\n"
+                "جنس: پنبه\n\n"
+                "هر ویژگی در یک خط.\n"
+                "برای پاک‌کردن همه ویژگی‌ها، - بفرستید.\n\n"
+                "ویژگی‌های فعلی:\n"
+                f"{old_attrs or 'ثبت نشده'}"
+            )
+
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    # ----------------------------------------------
+    # تنوع
+    # ----------------------------------------------
+
+    if data.startswith("admin_variant:"):
+        try:
+            show_admin_variant(
+                chat,
+                int(data.split(":", 1)[1])
+            )
+        except Exception:
+            send(chat, "شناسه تنوع نامعتبر است.")
+
+        return
+
+    if data.startswith("variant_attrs:"):
+        try:
+            variant_id = int(
+                data.split(":", 1)[1]
+            )
+
+            variant = db.get_variant(
+                variant_id
+            )
+
+            if not variant:
+                send(chat, "تنوع پیدا نشد.")
+                return
+
+            old_attrs = attrs_to_text(
+                variant.get("attributes")
+                or variant.get("attributes_json")
+                or {}
+            )
+
+            set_admin_state(
+                user,
+                "admin_variant_attrs",
+                {"variant_id": variant_id}
+            )
+
+            send(
+                chat,
+                "🎨 ویژگی‌های تنوع را وارد کنید.\n\n"
+                "مثال:\n"
+                "سایز: XL\n"
+                "رنگ: مشکی\n\n"
+                "ویژگی‌های فعلی:\n"
+                f"{old_attrs or 'ثبت نشده'}\n\n"
+                "برای پاک‌کردن همه، - بفرستید."
+            )
+
+        except Exception:
+            send(chat, "شناسه تنوع نامعتبر است.")
+
+        return
+
+    if data.startswith("add_variant:"):
+        try:
+            product_id = int(
+                data.split(":", 1)[1]
+            )
+
+            product = db.get_product(
+                product_id
+            )
+
+            if not product:
+                send(chat, "محصول پیدا نشد.")
+                return
+
+            set_admin_state(
+                user,
+                "admin_new_variant_title",
+                {"product_id": product_id}
+            )
+
+            send(
+                chat,
+                "نام تنوع جدید را وارد کنید.\n\n"
+                "مثال: مشکی XL"
+            )
+
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    variant_fields = {
+        "variant_title": (
+            "title",
+            "admin_variant_title",
+            "نام جدید تنوع را وارد کنید:"
+        ),
+        "variant_price": (
+            "price",
+            "admin_variant_price",
+            "قیمت جدید را وارد کنید:"
+        ),
+        "variant_stock": (
+            "stock",
+            "admin_variant_stock",
+            "موجودی جدید را وارد کنید:"
+        )
+    }
+
+    for prefix, details in variant_fields.items():
+        if data.startswith(prefix + ":"):
+            try:
+                variant_id = int(
+                    data.split(":", 1)[1]
+                )
+
+                if not db.get_variant(
+                    variant_id
+                ):
+                    send(chat, "تنوع پیدا نشد.")
+                    return
+
+                field, state_name, prompt = details
+
+                set_admin_state(
+                    user,
+                    state_name,
+                    {
+                        "variant_id": variant_id,
+                        "field": field
+                    }
+                )
+
+                send(chat, prompt)
+
+            except Exception:
+                send(chat, "شناسه تنوع نامعتبر است.")
+
+            return
+
+    # ----------------------------------------------
+    # فعال/غیرفعال
+    # ----------------------------------------------
+
+    if data.startswith("toggle_product:"):
+        try:
+            product_id = int(
+                data.split(":", 1)[1]
+            )
+
+            send(
+                chat,
+                "از تغییر وضعیت محصول مطمئن هستید؟",
+                admin_confirm(
+                    "toggle_product",
+                    product_id
+                )
+            )
+
+        except Exception:
+            send(chat, "شناسه محصول نامعتبر است.")
+
+        return
+
+    if data.startswith("confirm:"):
+        try:
+            _, action, item_id = data.split(":")
+            item_id = int(item_id)
+
+            if action == "toggle_product":
+                result = db.toggle_product(item_id)
+
+                if result:
+                    db.admin_log(
+                        user,
+                        "toggle_product",
+                        f"product_id={item_id}"
+                    )
+
+                    send(
+                        chat,
+                        "✅ وضعیت محصول تغییر کرد."
+                    )
+
+                    show_admin_product(
+                        chat,
+                        item_id
+                    )
+
+                else:
+                    send(
+                        chat,
+                        "تغییر وضعیت انجام نشد."
+                    )
+
+        except Exception:
+            log.exception("Confirmation failed")
+            send(chat, "اجرای عملیات ناموفق بود.")
+
+        return
+
+    # ----------------------------------------------
+    # سفارش
+    # ----------------------------------------------
+
+    if data.startswith("approve:"):
+        try:
+            order_id = int(
+                data.split(":", 1)[1]
+            )
+
+            order = db.get_order(
+                order_id
+            )
+
+            if not order:
+                send(chat, "سفارش پیدا نشد.")
+                return
+
+            success = approve_order_safely(
+                order_id
+            )
+
+            if success:
+                db.admin_log(
+                    user,
+                    "approve_order",
+                    f"order_id={order_id}"
+                )
+
+                try:
+                    send(
+                        order["user_id"],
+                        f"✅ پرداخت سفارش شماره "
+                        f"{order_id} تأیید شد."
+                    )
+                except Exception:
+                    pass
+
+                send(
+                    chat,
+                    "✅ پرداخت تأیید شد."
+                )
+
+            else:
+                send(
+                    chat,
+                    "این سفارش قابل تأیید نیست."
+                )
+
+        except Exception:
+            log.exception("Approve order failed")
+            send(chat, "تأیید سفارش انجام نشد.")
+
+        return
+
+    if data.startswith("reject:"):
+        try:
+            order_id = int(
+                data.split(":", 1)[1]
+            )
+
+            order = db.get_order(
+                order_id
+            )
+
+            if not order:
+                send(chat, "سفارش پیدا نشد.")
+                return
+
+            success = reject_order_safely(
+                order_id
+            )
+
+            if success:
+                db.admin_log(
+                    user,
+                    "reject_order",
+                    f"order_id={order_id}"
+                )
+
+                try:
+                    send(
+                        order["user_id"],
+                        f"پرداخت سفارش شماره "
+                        f"{order_id} رد شد."
+                    )
+                except Exception:
+                    pass
+
+                send(
+                    chat,
+                    "❌ سفارش رد شد."
+                )
+
+            else:
+                send(
+                    chat,
+                    "این سفارش قابل رد کردن نیست."
+                )
+
+        except Exception:
+            log.exception("Reject order failed")
+            send(chat, "رد سفارش انجام نشد.")
+
+        return
+
+    # ----------------------------------------------
+    # ارسال
+    # ----------------------------------------------
+
+    if data.startswith("shipping_edit:"):
+        method = data.split(":", 1)[1]
+
+        if method == "post":
+            db.set_state(
+                user,
+                "admin_shipping_post",
+                {}
+            )
+
+            send(
+                chat,
+                "📮 هزینه جدید پست را وارد کنید:"
+            )
+
+            return
+
+        if method == "tipax":
+            db.set_state(
+                user,
+                "admin_shipping_tipax",
+                {}
+            )
+
+            send(
+                chat,
+                "📦 هزینه جدید تیپاکس را وارد کنید:"
+            )
+
+            return
+
+    log.warning(
+        "Unknown callback: %s",
+        data
+    )
+
+
+# ==================================================
+# Update
+# ==================================================
+
+def handle_update(update):
+    update_id = update.get("update_id")
+
+    if update_id is None:
+        return
+
+    with db.connect() as con:
+        exists = con.execute(
+            "SELECT 1 FROM processed_updates WHERE update_id = ?",
+            (update_id,)
+        ).fetchone()
+
+    if exists:
+        return
+
+    message = update.get("message")
+
+    if message:
+        if message.get("photo"):
+            process_photo(
+                get_user(message),
+                get_chat(message),
+                message
+            )
+        else:
+            process_message(message)
+
+    callback = update.get(
+        "callback_query"
+    )
+
+    if callback:
+        process_callback(callback)
+
+    with db.connect() as con:
+        con.execute(
+            """
+            INSERT OR IGNORE INTO processed_updates(update_id)
+            VALUES (?)
+            """,
+            (update_id,)
+        )
+
+
+# ==================================================
+# اجرای ربات
+# ==================================================
+
+def main():
+    db.init_db()
+
+    log.info(
+        "Gam Style bot started"
+    )
+
+    offset = None
+
+    try:
+        while True:
+            try:
+                updates = api.updates(
+                    offset=offset,
+                    timeout=config.POLLING_TIMEOUT
+                ) or []
+
+                for update in updates:
+                    try:
+                        handle_update(update)
+
+                        offset = (
+                            update["update_id"] + 1
+                        )
+
+                    except Exception:
+                        log.exception(
+                            "Update processing failed: %s",
+                            update.get("update_id")
+                        )
+
+            except KeyboardInterrupt:
+                break
+
+            except Exception:
+                log.exception(
+                    "Polling error"
+                )
+
+                time.sleep(3)
+
+    finally:
+        api.close()
+
+        log.info(
+            "Gam Style bot stopped"
+        )
+
+
+if __name__ == "__main__":
+    main()
