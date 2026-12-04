@@ -1,4 +1,5 @@
-﻿def inline(rows):
+
+def inline(rows):
     return {
         "inline_keyboard": rows
     }
@@ -98,7 +99,8 @@ def admin_product_categories():
         [
             {
                 "text": "❌ انصراف",
-                "callback_data": "admin_products"
+                "callback_data": "admin_products",
+                "style": "danger"
             }
         ]
     ])
@@ -136,7 +138,8 @@ def attribute_value_menu(
         [
             {
                 "text": "❌ لغو",
-                "callback_data": "cancel"
+                "callback_data": "cancel",
+                "style": "danger"
             }
         ]
     ])
@@ -225,13 +228,15 @@ def cart_menu():
         [
             {
                 "text": "✅ تکمیل خرید",
-                "callback_data": "checkout"
+                "callback_data": "checkout",
+                "style": "success"
             }
         ],
         [
             {
                 "text": "🗑 خالی کردن سبد",
-                "callback_data": "cart_clear"
+                "callback_data": "cart_clear",
+                "style": "danger"
             }
         ],
         [
@@ -265,7 +270,8 @@ def shipping_menu():
         [
             {
                 "text": "❌ لغو",
-                "callback_data": "cancel"
+                "callback_data": "cancel",
+                "style": "danger"
             }
         ]
     ])
@@ -348,12 +354,14 @@ def admin_order_menu(order_id):
             {
                 "text": "✅ تأیید پرداخت",
                 "callback_data":
-                    f"approve:{order_id}"
+                    f"approve:{order_id}",
+                "style": "success"
             },
             {
                 "text": "❌ رد پرداخت",
                 "callback_data":
-                    f"reject:{order_id}"
+                    f"reject:{order_id}",
+                "style": "danger"
             }
         ]
     ])
@@ -461,12 +469,14 @@ def admin_confirm(
             {
                 "text": "✅ بله، تأیید",
                 "callback_data":
-                    f"confirm:{action}:{item_id}"
+                    f"confirm:{action}:{item_id}",
+                "style": "success"
             },
             {
                 "text": "❌ انصراف",
                 "callback_data":
-                    "admin_products"
+                    "admin_products",
+                "style": "danger"
             }
         ]
     ])
