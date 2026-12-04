@@ -430,14 +430,14 @@ def show_product_intake_preview(user, chat, payload):
     attributes = parsed.get("attributes") or {}
 
     preview = (
-        "🔎 پیش‌نمایش محصول\\n\\n"
-        f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\\n"
-        f"دسته‌بندی: {category_label}\\n"
-        f"قیمت: {money(price)}\\n"
-        f"موجودی اولیه: {safe_int(payload.get('stock'))}\\n"
-        f"تعداد تصاویر: {len(images)}\\n"
-        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\\n\\n"
-        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\\n"
+        "🔎 پیش‌نمایش محصول\n\n"
+        f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\n"
+        f"دسته‌بندی: {category_label}\n"
+        f"قیمت: {money(price)}\n"
+        f"موجودی اولیه: {safe_int(payload.get('stock'))}\n"
+        f"تعداد تصاویر: {len(images)}\n"
+        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\n\n"
+        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\n"
         f"{payload.get('caption')}"
     )
 
