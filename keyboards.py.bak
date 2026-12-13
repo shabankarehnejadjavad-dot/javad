@@ -1,0 +1,74 @@
+def inline(rows):
+    return {"inline_keyboard": rows}
+
+
+def main_menu():
+    return {
+        "keyboard": [
+            [{"text": "🛍 محصولات"}, {"text": "🧺 سبد خرید"}],
+            [{"text": "🔎 جستجو"}, {"text": "👤 پروفایل"}],
+            [{"text": "💳 کیف پول"}, {"text": "⭐ علاقه‌مندی‌ها"}],
+            [{"text": "📦 سفارشات من"}, {"text": "🤝 ثبت همکاری"}]
+        ],
+        "resize_keyboard": True
+    }
+
+
+def variants(items):
+    rows = []
+
+    for item in items:
+        rows.append([{
+            "text": (
+                f"{item['title']} | "
+                f"{item['price']:,} تومان"
+            ),
+            "callback_data": f"variant:{item['id']}"
+        }])
+
+    return inline(rows)
+
+
+def quantities(variant_id):
+    rows = []
+
+    for start in range(1, 19, 3):
+        rows.append([
+            {
+                "text": str(n),
+                "callback_data": f"qty:{variant_id}:{n}"
+            }
+            for n in range(start, min(start + 3, 19))
+        ])
+
+    return inline(rows)
+
+
+def cart_menu():
+    return inline([
+        [{"text": "ادامه خرید", "callback_data": "menu"}],
+        [{"text": "تکمیل خرید", "callback_data": "checkout"}],
+        [{"text": "حذف سبد خرید", "callback_data": "cart_clear"}]
+    ])
+
+
+def shipping_menu():
+    return inline([
+        [{"text": "پست", "callback_data": "shipping:post"}],
+        [{"text": "تیپاکس", "callback_data": "shipping:tipax"}]
+    ])
+
+
+def admin_order_menu(order_id):
+    return inline([
+        [
+            {
+                "text": "تأیید سفارش",
+                "callback_data": f"approve:{order_id}"
+            },
+            {
+                "text": "رد سفارش",
+                "callback_data": f"reject:{order_id}"
+            }
+        ]
+    ])

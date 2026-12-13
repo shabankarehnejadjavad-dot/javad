@@ -1,0 +1,1596 @@
+﻿
+import time
+import logging
+import hashlib
+import hmac
+
+import config
+import db
+
+from bale_api import BaleAPI
+from keyboards import (
+    main_menu, inline, variants, quantities, cart_menu,
+    shipping_menu, admin_order_menu, product_list, admin_home,
+    admin_product_menu, admin_variant_menu, admin_confirm
+)
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+log = logging.getLogger("gam_style_bot")
+
+api = BaleAPI(config.BOT_TOKEN)
+
+
+# ==================================================
+# Ø§Ø¨Ø²Ø§Ø±Ù‡Ø§ÛŒ Ø¹Ù…ÙˆÙ…ÛŒ
+# ==================================================
+
+def send(chat, text, keyboard=None):
+    if not chat:
+        return None
+    return api.send(chat, str(text), keyboard)
+
+
+def money(value):
+    try:
+        return f"{int(value or 0):,} ØªÙˆÙ…Ø§Ù†"
+    except (TypeError, ValueError):
+        return "Û° ØªÙˆÙ…Ø§Ù†"
+
+
+def get_chat(message):
+    return message.get("chat", {}).get("id")
+
+
+def get_user(message):
+    return message.get("from", {}).get("id")
+
+
+def get_callback_user(callback):
+    return callback.get("from", {}).get("id")
+
+
+def normalize_digits(value):
+    """ØªØ¨Ø¯ÛŒÙ„ Ø§Ø±Ù‚Ø§Ù… ÙØ§Ø±Ø³ÛŒ Ùˆ Ø¹Ø±Ø¨ÛŒ Ø¨Ù‡ Ø§Ù†Ú¯Ù„ÛŒØ³ÛŒ."""
+    result = str(value or "")
+    translation = str.maketrans(
+        "Û°Û±Û²Û³Û´ÛµÛ¶Û·Û¸Û¹Ù Ù¡Ù¢Ù£Ù¤Ù¥Ù¦Ù§Ù¨Ù©",
+        "01234567890123456789"
+    )
+    return result.translate(translation)
+
+
+def parse_positive_int(value):
+    value = normalize_digits(value).strip()
+
+    if not value.isascii() or not value.isdigit():
+        return None
+
+    number = int(value)
+    return number if number > 0 else None
+
+
+def safe_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def admin_required(user):
+    try:
+        user_id = int(user or 0)
+
+        return (
+            user_id == int(config.ADMIN_ID)
+            and db.admin_session_valid(user_id)
+        )
+    except Exception:
+        return False
+
+
+def state_payload(user):
+    result = db.get_state(user)
+
+    if not result:
+        return None, {}
+
+    if isinstance(result, dict):
+        payload = result.get("payload") or result.get("data") or {}
+
+        if not isinstance(payload, dict):
+            payload = {}
+
+        return result.get("state"), payload
+
+    return result, {}
+
+
+def set_admin_state(user, stage, payload=None):
+    db.set_state(user, stage, payload or {})
+
+
+def clear_state(user):
+    db.clear_state(user)
+
+
+def answer_callback(callback_id, text=""):
+    if not callback_id:
+        return
+
+    try:
+        api.answer(callback_id, text)
+    except Exception:
+        log.exception("Callback answer failed")
+
+
+# ==================================================
+# Ø§Ø¹ØªØ¨Ø§Ø±Ø³Ù†Ø¬ÛŒ Ù‡Ø´ Ø±Ù…Ø² Ù…Ø¯ÛŒØ±ÛŒØª
+# ==================================================
+
+def parse_admin_hash(stored_hash):
+    """
+    Ù‚Ø§Ù„Ø¨ Ù…ÙˆØ±Ø¯ Ø§Ù†ØªØ¸Ø§Ø±:
+    pbkdf2_sha256$600000$salt_hex$digest_hex
+    """
+
+    if not isinstance(stored_hash, str):
+        raise ValueError("Hash must be text")
+
+    parts = stored_hash.split("$")
+
+    if len(parts) != 4:
+        raise ValueError("Invalid hash format")
+
+    algorithm, iterations_text, salt_hex, digest_hex = parts
+
+    if algorithm != "pbkdf2_sha256":
+        raise ValueError("Unsupported algorithm")
+
+    if not iterations_text.isascii() or not iterations_text.isdigit():
+        raise ValueError("Invalid iteration count")
+
+    iterations = int(iterations_text)
+
+    if not 100000 <= iterations <= 2000000:
+        raise ValueError("Iteration count out of range")
+
+    if len(salt_hex) != 32:
+        raise ValueError("Invalid salt length")
+
+    if len(digest_hex) != 64:
+        raise ValueError("Invalid digest length")
+
+    try:
+        salt = bytes.fromhex(salt_hex)
+        expected_digest = bytes.fromhex(digest_hex)
+    except ValueError:
+        raise ValueError("Invalid hexadecimal data")
+
+    if len(salt) != 16 or len(expected_digest) != 32:
+        raise ValueError("Invalid salt or digest size")
+
+    return iterations, salt, expected_digest
+
+
+def verify_admin_hash(pin, stored_hash):
+    """
+    Ø¨Ø±Ø±Ø³ÛŒ PIN Ø¨Ø§ PBKDF2-HMAC-SHA256.
+    Ø¯Ø± ØµÙˆØ±Øª Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø¨ÙˆØ¯Ù† Ù‚Ø§Ù„Ø¨ Ù‡Ø´ØŒ ValueError Ø§ÛŒØ¬Ø§Ø¯ Ù…ÛŒâ€ŒØ´ÙˆØ¯.
+    """
+
+    iterations, salt, expected_digest = parse_admin_hash(stored_hash)
+
+    actual_digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        pin.encode("utf-8"),
+        salt,
+        iterations,
+        dklen=32
+    )
+
+    return hmac.compare_digest(actual_digest, expected_digest)
+
+
+# ==================================================
+# Ù…Ø­ØµÙˆÙ„Ø§Øª Ù…Ø´ØªØ±ÛŒ
+# ==================================================
+
+def show_products(chat):
+    products = db.list_products(active_only=True)
+
+    if not products:
+        send(chat, "ÙØ¹Ù„Ø§Ù‹ Ù…Ø­ØµÙˆÙ„ÛŒ Ø¨Ø±Ø§ÛŒ Ù†Ù…Ø§ÛŒØ´ ÙˆØ¬ÙˆØ¯ Ù†Ø¯Ø§Ø±Ø¯.", main_menu())
+        return
+
+    send(
+        chat,
+        "ðŸ› Ù…Ø­ØµÙˆÙ„Ø§Øª ÙØ±ÙˆØ´Ú¯Ø§Ù‡\n\n"
+        "Ø¨Ø±Ø§ÛŒ Ù…Ø´Ø§Ù‡Ø¯Ù‡ Ø¬Ø²Ø¦ÛŒØ§ØªØŒ ÛŒÚ© Ù…Ø­ØµÙˆÙ„ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯:",
+        product_list(products)
+    )
+
+
+def show_product(chat, product_id):
+    product = db.get_product(product_id)
+
+    if not product or not product.get("active"):
+        send(chat, "Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.", main_menu())
+        return
+
+    options = db.get_variants(product_id, active_only=True)
+
+    if not options:
+        send(chat, "Ø¯Ø± Ø­Ø§Ù„ Ø­Ø§Ø¶Ø± ØªÙ†ÙˆØ¹ ÙØ¹Ø§Ù„ÛŒ Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ ÙˆØ¬ÙˆØ¯ Ù†Ø¯Ø§Ø±Ø¯.")
+        return
+
+    text = (
+        f"ðŸ› {product['title']}\n\n"
+        f"{product.get('description') or 'ØªÙˆØ¶ÛŒØ­ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.'}\n\n"
+        "ØªÙ†ÙˆØ¹ Ù…ÙˆØ±Ø¯Ù†Ø¸Ø± Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯:"
+    )
+
+    send(chat, text, variants(options))
+
+
+# ==================================================
+# Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯
+# ==================================================
+
+def show_cart(user, chat):
+    items = db.cart(user)
+
+    if not items:
+        send(chat, "ðŸ§º Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ø´Ù…Ø§ Ø®Ø§Ù„ÛŒ Ø§Ø³Øª.", main_menu())
+        return
+
+    total = 0
+    lines = ["ðŸ§º Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ø´Ù…Ø§:\n"]
+
+    for item in items:
+        title = item.get("product_title", "Ù…Ø­ØµÙˆÙ„")
+        variant = item.get("variant_title", "")
+        quantity = safe_int(item.get("quantity"))
+        line_total = safe_int(item.get("line_total"))
+
+        total += line_total
+
+        lines.append(
+            f"â€¢ {title} - {variant}\n"
+            f"  ØªØ¹Ø¯Ø§Ø¯: {quantity}\n"
+            f"  Ù‚ÛŒÙ…Øª: {money(line_total)}\n"
+        )
+
+    lines.append(f"\nÙ…Ø¨Ù„Øº Ú©Ø§Ù„Ø§Ù‡Ø§: {money(total)}")
+    send(chat, "\n".join(lines), cart_menu())
+
+
+def start_checkout(user, chat):
+    if not db.cart(user):
+        send(chat, "Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ø´Ù…Ø§ Ø®Ø§Ù„ÛŒ Ø§Ø³Øª.")
+        return
+
+    send(chat, "Ø±ÙˆØ´ Ø§Ø±Ø³Ø§Ù„ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯:", shipping_menu())
+
+
+# ==================================================
+# Ø«Ø¨Øª Ø³ÙØ§Ø±Ø´
+# ==================================================
+
+def begin_name(user, chat, shipping):
+    db.set_state(user, "name", {"shipping": shipping})
+    send(chat, "Ù†Ø§Ù… Ùˆ Ù†Ø§Ù… Ø®Ø§Ù†ÙˆØ§Ø¯Ú¯ÛŒ Ú¯ÛŒØ±Ù†Ø¯Ù‡ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+
+
+def process_customer_state(user, chat, message):
+    state, payload = state_payload(user)
+    text = (message.get("text") or "").strip()
+
+    if not state:
+        return False
+
+    if state == "receipt":
+        send(chat, "Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Ù…Ø±Ø­Ù„Ù‡ Ø¨Ø§ÛŒØ¯ ØªØµÙˆÛŒØ± Ø±Ø³ÛŒØ¯ Ù¾Ø±Ø¯Ø§Ø®Øª Ø±Ø§ Ø§Ø±Ø³Ø§Ù„ Ú©Ù†ÛŒØ¯.")
+        return True
+
+    if state == "admin_pin":
+        if safe_int(user) != safe_int(config.ADMIN_ID):
+            clear_state(user)
+            send(chat, "Ø´Ù…Ø§ Ø§Ø¬Ø§Ø²Ù‡ Ø¯Ø³ØªØ±Ø³ÛŒ Ø¨Ù‡ Ù…Ø¯ÛŒØ±ÛŒØª Ø±Ø§ Ù†Ø¯Ø§Ø±ÛŒØ¯.")
+            return True
+
+        verify_pin(user, chat, text)
+        return True
+
+    if state.startswith("admin_"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "Ù†Ø´Ø³Øª Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª. Ø¯ÙˆØ¨Ø§Ø±Ù‡ ÙˆØ§Ø±Ø¯ Ø´ÙˆÛŒØ¯.")
+            return True
+
+        return process_admin_state(user, chat, text, state, payload)
+
+    if state == "name":
+        if len(text) < 5:
+            send(chat, "Ù†Ø§Ù… Ùˆ Ù†Ø§Ù… Ø®Ø§Ù†ÙˆØ§Ø¯Ú¯ÛŒ Ù…Ø¹ØªØ¨Ø± ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯.")
+            return True
+
+        payload["name"] = text
+        db.set_state(user, "phone", payload)
+        send(chat, "Ø´Ù…Ø§Ø±Ù‡ Ù…ÙˆØ¨Ø§ÛŒÙ„ Ú¯ÛŒØ±Ù†Ø¯Ù‡ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+        return True
+
+    if state == "phone":
+        phone = normalize_digits(text)
+        phone = phone.replace(" ", "").replace("-", "")
+
+        if (
+            len(phone) != 11
+            or not phone.isascii()
+            or not phone.isdigit()
+            or not phone.startswith("09")
+        ):
+            send(chat, "Ø´Ù…Ø§Ø±Ù‡ Ù…ÙˆØ¨Ø§ÛŒÙ„ Ø¨Ø§ÛŒØ¯ Ø¨Ø§ 09 Ø´Ø±ÙˆØ¹ Ø´ÙˆØ¯ Ùˆ Û±Û± Ø±Ù‚Ù… Ø¨Ø§Ø´Ø¯.")
+            return True
+
+        payload["phone"] = phone
+        db.set_state(user, "postal", payload)
+        send(chat, "Ú©Ø¯ Ù¾Ø³ØªÛŒ Ø¯Ù‡â€ŒØ±Ù‚Ù…ÛŒ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+        return True
+
+    if state == "postal":
+        postal = normalize_digits(text).replace(" ", "")
+
+        if (
+            not postal.isascii()
+            or not postal.isdigit()
+            or len(postal) != 10
+        ):
+            send(chat, "Ú©Ø¯ Ù¾Ø³ØªÛŒ Ø¨Ø§ÛŒØ¯ Ø¯Ù‡ Ø±Ù‚Ù… Ø¨Ø§Ø´Ø¯.")
+            return True
+
+        payload["postal_code"] = postal
+        db.set_state(user, "address", payload)
+        send(chat, "Ù†Ø´Ø§Ù†ÛŒ Ú©Ø§Ù…Ù„ Ú¯ÛŒØ±Ù†Ø¯Ù‡ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+        return True
+
+    if state == "address":
+        if len(text) < 10:
+            send(chat, "Ù„Ø·ÙØ§Ù‹ Ù†Ø´Ø§Ù†ÛŒ Ú©Ø§Ù…Ù„â€ŒØªØ±ÛŒ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯.")
+            return True
+
+        payload["address"] = text
+        items = db.cart(user)
+
+        if not items:
+            clear_state(user)
+            send(chat, "Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ø´Ù…Ø§ Ø®Ø§Ù„ÛŒ Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+            return True
+
+        total = sum(
+            safe_int(item.get("line_total"))
+            for item in items
+        )
+
+        order_info = {
+            "shipping_method": payload.get("shipping", "post"),
+            "recipient_name": payload["name"],
+            "phone": payload["phone"],
+            "postal_code": payload["postal_code"],
+            "address": payload["address"],
+            "shipping_cost": 0
+        }
+
+        try:
+            order_id = db.create_order(user, order_info)
+
+        except ValueError as exc:
+            log.warning("Order validation failed: %s", exc)
+            send(chat, f"Ø«Ø¨Øª Ø³ÙØ§Ø±Ø´ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯: {exc}")
+            return True
+
+        except Exception:
+            log.exception("Order creation failed")
+            send(chat, "Ø«Ø¨Øª Ø³ÙØ§Ø±Ø´ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯. Ù„Ø·ÙØ§Ù‹ Ø¯ÙˆØ¨Ø§Ø±Ù‡ ØªÙ„Ø§Ø´ Ú©Ù†ÛŒØ¯.")
+            return True
+
+        if not order_id:
+            send(chat, "Ø«Ø¨Øª Ø³ÙØ§Ø±Ø´ Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.")
+            return True
+
+        clear_state(user)
+        db.set_state(user, "receipt", {"order_id": order_id})
+
+        payment_info = db.get_setting("payment_info")
+
+        if not payment_info:
+            payment_info = config.PAYMENT_INFO
+
+        send(
+            chat,
+            f"âœ… Ø³ÙØ§Ø±Ø´ Ø´Ù…Ø§ Ø«Ø¨Øª Ø´Ø¯.\n"
+            f"Ø´Ù…Ø§Ø±Ù‡ Ø³ÙØ§Ø±Ø´: {order_id}\n"
+            f"Ù…Ø¨Ù„Øº Ú©Ø§Ù„Ø§Ù‡Ø§: {money(total)}\n\n"
+            f"Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù¾Ø±Ø¯Ø§Ø®Øª:\n{payment_info}\n\n"
+            "Ù¾Ø³ Ø§Ø² Ù¾Ø±Ø¯Ø§Ø®ØªØŒ ØªØµÙˆÛŒØ± Ø±Ø³ÛŒØ¯ Ø±Ø§ Ù‡Ù…ÛŒÙ†â€ŒØ¬Ø§ Ø§Ø±Ø³Ø§Ù„ Ú©Ù†ÛŒØ¯."
+        )
+        return True
+
+    return False
+
+
+# ==================================================
+# Ù…Ø¯ÛŒØ±ÛŒØª Ø³ÙØ§Ø±Ø´â€ŒÙ‡Ø§
+# ==================================================
+
+def admin_orders(chat):
+    orders = db.get_admin_orders()
+
+    if not orders:
+        send(chat, "Ù‡Ù†ÙˆØ² Ø³ÙØ§Ø±Ø´ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.", admin_home())
+        return
+
+    labels = {
+        "unpaid": "Ø¯Ø± Ø§Ù†ØªØ¸Ø§Ø± Ù¾Ø±Ø¯Ø§Ø®Øª",
+        "pending": "Ø¯Ø± Ø§Ù†ØªØ¸Ø§Ø± Ø±Ø³ÛŒØ¯",
+        "review": "Ø¯Ø± Ø§Ù†ØªØ¸Ø§Ø± Ø¨Ø±Ø±Ø³ÛŒ",
+        "approved": "Ù¾Ø±Ø¯Ø§Ø®Øª ØªØ£ÛŒÛŒØ¯ Ø´Ø¯Ù‡",
+        "rejected": "Ù¾Ø±Ø¯Ø§Ø®Øª Ø±Ø¯ Ø´Ø¯Ù‡"
+    }
+
+    for order in orders:
+        payment = order.get("payment_status", "unpaid")
+
+        text = (
+            f"ðŸ§¾ Ø³ÙØ§Ø±Ø´ Ø´Ù…Ø§Ø±Ù‡ {order['id']}\n"
+            f"Ù…Ø´ØªØ±ÛŒ: {order.get('user_id')}\n"
+            f"Ù…Ø¨Ù„Øº: {money(order.get('final_total') or order.get('total'))}\n"
+            f"ÙˆØ¶Ø¹ÛŒØª Ù¾Ø±Ø¯Ø§Ø®Øª: {labels.get(payment, payment)}\n"
+            f"Ú¯ÛŒØ±Ù†Ø¯Ù‡: {order.get('recipient_name') or order.get('receiver_name') or '-'}\n"
+            f"ØªÙ„ÙÙ†: {order.get('phone') or '-'}"
+        )
+
+        if payment == "review":
+            send(chat, text, admin_order_menu(order["id"]))
+        else:
+            send(chat, text)
+
+    send(chat, "Ù¾Ø§ÛŒØ§Ù† ÙÙ‡Ø±Ø³Øª Ø³ÙØ§Ø±Ø´â€ŒÙ‡Ø§.", admin_home())
+
+
+def approve_order_safely(order_id):
+    try:
+        return bool(db.approve_order(int(order_id)))
+    except Exception:
+        log.exception("Approve order failed")
+        return False
+
+
+def reject_order_safely(order_id):
+    try:
+        return bool(db.reject_order(int(order_id)))
+    except Exception:
+        log.exception("Reject order failed")
+        return False
+
+
+# ==================================================
+# Ø±Ø³ÛŒØ¯ Ù¾Ø±Ø¯Ø§Ø®Øª
+# ==================================================
+
+def process_photo(user, chat, message):
+    if not user or not chat:
+        return
+
+    state, payload = state_payload(user)
+
+    if state != "receipt":
+        send(chat, "Ø¯Ø± Ø­Ø§Ù„ Ø­Ø§Ø¶Ø± Ø³ÙØ§Ø±Ø´ Ø¯Ø± Ø§Ù†ØªØ¸Ø§Ø± Ø±Ø³ÛŒØ¯ Ù†Ø¯Ø§Ø±ÛŒØ¯.")
+        return
+
+    order_id = payload.get("order_id")
+
+    if not order_id:
+        clear_state(user)
+        send(chat, "Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ø³ÙØ§Ø±Ø´ Ù†Ø§Ù‚Øµ Ø§Ø³Øª. Ø¨Ø§ Ù¾Ø´ØªÛŒØ¨Ø§Ù†ÛŒ ØªÙ…Ø§Ø³ Ø¨Ú¯ÛŒØ±ÛŒØ¯.")
+        return
+
+    photos = message.get("photo") or []
+
+    if not photos:
+        send(chat, "ØªØµÙˆÛŒØ± Ø±Ø³ÛŒØ¯ Ù…Ø¹ØªØ¨Ø± Ø¯Ø±ÛŒØ§ÙØª Ù†Ø´Ø¯.")
+        return
+
+    order = db.get_order(order_id)
+
+    if not order or safe_int(order.get("user_id")) != safe_int(user):
+        clear_state(user)
+        send(chat, "Ø³ÙØ§Ø±Ø´ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.")
+        return
+
+    if order.get("payment_status") in ("approved", "rejected"):
+        clear_state(user)
+        send(chat, "ÙˆØ¶Ø¹ÛŒØª Ù¾Ø±Ø¯Ø§Ø®Øª Ø§ÛŒÙ† Ø³ÙØ§Ø±Ø´ Ù‚Ø¨Ù„Ø§Ù‹ Ù…Ø´Ø®Øµ Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+        return
+
+    file_id = photos[-1].get("file_id")
+
+    if not file_id:
+        send(chat, "Ø¯Ø±ÛŒØ§ÙØª ØªØµÙˆÛŒØ± Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯. Ø¯ÙˆØ¨Ø§Ø±Ù‡ Ø§Ø±Ø³Ø§Ù„ Ú©Ù†ÛŒØ¯.")
+        return
+
+    try:
+        saved = db.submit_receipt(order_id, user, file_id)
+
+    except Exception:
+        log.exception("Receipt save failed")
+        send(chat, "Ø°Ø®ÛŒØ±Ù‡ Ø±Ø³ÛŒØ¯ Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯. Ø¯ÙˆØ¨Ø§Ø±Ù‡ ØªÙ„Ø§Ø´ Ú©Ù†ÛŒØ¯.")
+        return
+
+    if not saved:
+        send(chat, "Ø«Ø¨Øª Ø±Ø³ÛŒØ¯ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯. ÙˆØ¶Ø¹ÛŒØª Ø³ÙØ§Ø±Ø´ Ø±Ø§ Ø¨Ø±Ø±Ø³ÛŒ Ú©Ù†ÛŒØ¯.")
+        return
+
+    details = (
+        f"ðŸ§¾ Ø±Ø³ÛŒØ¯ Ù¾Ø±Ø¯Ø§Ø®Øª Ø¬Ø¯ÛŒØ¯\n"
+        f"Ø´Ù…Ø§Ø±Ù‡ Ø³ÙØ§Ø±Ø´: {order_id}\n"
+        f"Ø´Ù†Ø§Ø³Ù‡ Ù…Ø´ØªØ±ÛŒ: {user}\n"
+        f"Ù…Ø¨Ù„Øº: {money(order.get('final_total') or order.get('total'))}\n"
+        f"Ú¯ÛŒØ±Ù†Ø¯Ù‡: {order.get('recipient_name') or order.get('receiver_name') or '-'}\n"
+        f"ØªÙ„ÙÙ†: {order.get('phone') or '-'}\n"
+        f"Ú©Ø¯ Ù¾Ø³ØªÛŒ: {order.get('postal_code') or '-'}\n"
+        f"Ù†Ø´Ø§Ù†ÛŒ: {order.get('address') or '-'}\n"
+        f"Ø±ÙˆØ´ Ø§Ø±Ø³Ø§Ù„: {order.get('shipping_method') or '-'}"
+    )
+
+    try:
+        send(config.ADMIN_ID, details, admin_order_menu(order_id))
+        api.send_photo(config.ADMIN_ID, file_id, "ØªØµÙˆÛŒØ± Ø±Ø³ÛŒØ¯ Ù¾Ø±Ø¯Ø§Ø®Øª")
+
+    except Exception:
+        log.exception("Admin receipt notification failed")
+
+        # Ø±Ø³ÛŒØ¯ Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯Ù‡ Ø§Ø³ØªØ› ÙˆØ¶Ø¹ÛŒØª Ø±Ø§ Ø­ÙØ¸ Ù…ÛŒâ€ŒÚ©Ù†ÛŒÙ… ØªØ§ Ù…Ø¯ÛŒØ± Ø¨ØªÙˆØ§Ù†Ø¯
+        # Ø§Ø² Ù¾Ù†Ù„ Ø³ÙØ§Ø±Ø´â€ŒÙ‡Ø§ Ø¢Ù† Ø±Ø§ Ø¨Ø±Ø±Ø³ÛŒ Ú©Ù†Ø¯.
+        send(
+            chat,
+            "Ø±Ø³ÛŒØ¯ Ø¯Ø± Ø³ÛŒØ³ØªÙ… Ø«Ø¨Øª Ø´Ø¯ØŒ Ø§Ù…Ø§ Ø§Ø±Ø³Ø§Ù„ Ø§Ø¹Ù„Ø§Ù† Ø¨Ù‡ Ù…Ø¯ÛŒØ± Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯. "
+            "Ù„Ø·ÙØ§Ù‹ Ø¨Ø§ Ù¾Ø´ØªÛŒØ¨Ø§Ù†ÛŒ ØªÙ…Ø§Ø³ Ø¨Ú¯ÛŒØ±ÛŒØ¯.",
+            main_menu()
+        )
+        clear_state(user)
+        return
+
+    clear_state(user)
+    send(
+        chat,
+        "âœ… Ø±Ø³ÛŒØ¯ Ø´Ù…Ø§ Ø«Ø¨Øª Ø´Ø¯ Ùˆ Ø¨Ø±Ø§ÛŒ Ø¨Ø±Ø±Ø³ÛŒ Ø¨Ù‡ Ù…Ø¯ÛŒØ± ÙØ±ÙˆØ´Ú¯Ø§Ù‡ Ø§Ø±Ø³Ø§Ù„ Ø´Ø¯.",
+        main_menu()
+    )
+
+
+# ==================================================
+# ÙˆØ±ÙˆØ¯ Ùˆ Ø§Ù…Ù†ÛŒØª Ù…Ø¯ÛŒØ±ÛŒØª
+# ==================================================
+
+def begin_admin_login(user, chat):
+    if not config.ADMIN_PASSWORD_HASH:
+        log.error("ADMIN_PASSWORD_HASH is not configured")
+        send(chat, "ÙˆØ±ÙˆØ¯ Ù…Ø¯ÛŒØ±ÛŒØª Ø¨Ù‡ Ø¯Ù„ÛŒÙ„ ØªÙ†Ø¸ÛŒÙ…â€ŒÙ†Ø´Ø¯Ù† Ø±Ù…Ø² Ø§Ù…Ú©Ø§Ù†â€ŒÙ¾Ø°ÛŒØ± Ù†ÛŒØ³Øª.")
+        return
+
+    security = db.admin_security(user)
+    locked_until = safe_int(security.get("locked_until"))
+
+    if locked_until > time.time():
+        remaining = int(locked_until - time.time())
+        send(
+            chat,
+            f"ÙˆØ±ÙˆØ¯ Ù…ÙˆÙ‚ØªØ§Ù‹ Ù‚ÙÙ„ Ø§Ø³Øª. Ø²Ù…Ø§Ù† Ø¨Ø§Ù‚ÛŒâ€ŒÙ…Ø§Ù†Ø¯Ù‡: {remaining} Ø«Ø§Ù†ÛŒÙ‡"
+        )
+        return
+
+    db.set_state(user, "admin_pin", {})
+    send(chat, "Ø±Ù…Ø² Ø´Ø´â€ŒØ±Ù‚Ù…ÛŒ Ù…Ø¯ÛŒØ±ÛŒØª Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+
+
+def verify_pin(user, chat, text):
+    if safe_int(user) != safe_int(config.ADMIN_ID):
+        clear_state(user)
+        send(chat, "Ø´Ù…Ø§ Ø§Ø¬Ø§Ø²Ù‡ Ø¯Ø³ØªØ±Ø³ÛŒ Ø¨Ù‡ Ù…Ø¯ÛŒØ±ÛŒØª Ø±Ø§ Ù†Ø¯Ø§Ø±ÛŒØ¯.")
+        return
+
+    security = db.admin_security(user)
+    locked_until = safe_int(security.get("locked_until"))
+
+    if locked_until > time.time():
+        remaining = int(locked_until - time.time())
+        send(
+            chat,
+            f"ÙˆØ±ÙˆØ¯ Ù…ÙˆÙ‚ØªØ§Ù‹ Ù‚ÙÙ„ Ø§Ø³Øª. Ø²Ù…Ø§Ù† Ø¨Ø§Ù‚ÛŒâ€ŒÙ…Ø§Ù†Ø¯Ù‡: {remaining} Ø«Ø§Ù†ÛŒÙ‡"
+        )
+        return
+
+    stored_hash = config.ADMIN_PASSWORD_HASH
+
+    if not stored_hash:
+        clear_state(user)
+        send(chat, "Ø±Ù…Ø² Ù…Ø¯ÛŒØ±ÛŒØª Ø¯Ø± ØªÙ†Ø¸ÛŒÙ…Ø§Øª Ø¨Ø±Ù†Ø§Ù…Ù‡ ØªØ¹Ø±ÛŒÙ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+        return
+
+    normalized = normalize_digits(text)
+
+    if (
+        len(normalized) != 6
+        or not normalized.isascii()
+        or not normalized.isdigit()
+    ):
+        security = db.failed_admin_login(user)
+
+        if security.get("locked"):
+            clear_state(user)
+            send(chat, "ØªØ¹Ø¯Ø§Ø¯ ØªÙ„Ø§Ø´ Ù†Ø§Ù…ÙˆÙÙ‚ Ø²ÛŒØ§Ø¯ Ø§Ø³Øª. ÙˆØ±ÙˆØ¯ Ø¨Ø±Ø§ÛŒ Û²Û° Ø¯Ù‚ÛŒÙ‚Ù‡ Ù‚ÙÙ„ Ø´Ø¯.")
+        else:
+            send(
+                chat,
+                f"Ø±Ù…Ø² Ø¨Ø§ÛŒØ¯ Ø¯Ù‚ÛŒÙ‚Ø§Ù‹ Ø´Ø´ Ø±Ù‚Ù… Ø¨Ø§Ø´Ø¯. "
+                f"ØªÙ„Ø§Ø´ Ù†Ø§Ù…ÙˆÙÙ‚: {security.get('attempts', 0)}/3"
+            )
+        return
+
+    try:
+        valid = verify_admin_hash(normalized, stored_hash)
+
+    except ValueError:
+        log.error("ADMIN_PASSWORD_HASH has an invalid format")
+        clear_state(user)
+        send(
+            chat,
+            "ØªÙ†Ø¸ÛŒÙ…Ø§Øª Ø±Ù…Ø² Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª. "
+            "Ø±Ù…Ø² Ø±Ø§ Ø¨Ø§ Ø§Ø¨Ø²Ø§Ø± ØªÙ†Ø¸ÛŒÙ… Ø±Ù…Ø² Ù…Ø¯ÛŒØ±ÛŒØª Ø¯ÙˆØ¨Ø§Ø±Ù‡ ØªÙ†Ø¸ÛŒÙ… Ú©Ù†ÛŒØ¯."
+        )
+        return
+
+    except Exception:
+        log.exception("Admin password verification failed")
+        send(chat, "Ø¨Ø±Ø±Ø³ÛŒ Ø±Ù…Ø² Ø¨Ø§ Ø®Ø·Ø§ Ù…ÙˆØ§Ø¬Ù‡ Ø´Ø¯. Ø¯ÙˆØ¨Ø§Ø±Ù‡ ØªÙ„Ø§Ø´ Ú©Ù†ÛŒØ¯.")
+        return
+
+    if not valid:
+        security = db.failed_admin_login(user)
+
+        if security.get("locked"):
+            clear_state(user)
+            send(chat, "ØªÙ„Ø§Ø´â€ŒÙ‡Ø§ÛŒ Ù†Ø§Ù…ÙˆÙÙ‚ Ø²ÛŒØ§Ø¯ Ø´Ø¯. ÙˆØ±ÙˆØ¯ Ø¨Ø±Ø§ÛŒ Û²Û° Ø¯Ù‚ÛŒÙ‚Ù‡ Ù‚ÙÙ„ Ø´Ø¯.")
+        else:
+            send(
+                chat,
+                f"Ø±Ù…Ø² Ø§Ø´ØªØ¨Ø§Ù‡ Ø§Ø³Øª. ØªÙ„Ø§Ø´ Ù†Ø§Ù…ÙˆÙÙ‚: "
+                f"{security.get('attempts', 0)}/3"
+            )
+        return
+
+    db.admin_login_ok(user)
+    clear_state(user)
+    db.admin_log(user, "admin_login", "ÙˆØ±ÙˆØ¯ Ù…ÙˆÙÙ‚ Ø¨Ù‡ Ù…Ø¯ÛŒØ±ÛŒØª")
+
+    send(chat, "âœ… ÙˆØ±ÙˆØ¯ Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.", admin_home())
+
+
+# ==================================================
+# Ù¾Ù†Ù„ Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ø­ØµÙˆÙ„Ø§Øª
+# ==================================================
+
+def show_admin_products(chat):
+    products = db.list_products(active_only=False)
+
+    if not products:
+        send(chat, "Ù…Ø­ØµÙˆÙ„ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.", admin_home())
+        return
+
+    rows = []
+
+    for product in products:
+        status = "ÙØ¹Ø§Ù„" if product.get("active") else "ØºÛŒØ±ÙØ¹Ø§Ù„"
+
+        rows.append([{
+            "text": f"{product['title']} | {status}",
+            "callback_data": f"admin_product:{product['id']}"
+        }])
+
+    rows.append([{
+        "text": "Ø¨Ø§Ø²Ú¯Ø´Øª",
+        "callback_data": "admin_home"
+    }])
+
+    send(chat, "ðŸ“¦ Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ø­ØµÙˆÙ„Ø§Øª\nÛŒÚ© Ù…Ø­ØµÙˆÙ„ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯:", inline(rows))
+
+
+def show_admin_product(chat, product_id):
+    product = db.get_product(product_id)
+
+    if not product:
+        send(chat, "Ù…Ø­ØµÙˆÙ„ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+        return
+
+    status = "ÙØ¹Ø§Ù„" if product.get("active") else "ØºÛŒØ±ÙØ¹Ø§Ù„"
+
+    text = (
+        f"ðŸ“¦ {product['title']}\n"
+        f"ÙˆØ¶Ø¹ÛŒØª: {status}\n"
+        f"ØªÙˆØ¶ÛŒØ­Ø§Øª: {product.get('description') or '-'}"
+    )
+
+    send(
+        chat,
+        text,
+        admin_product_menu(product_id, bool(product.get("active")))
+    )
+
+
+def show_admin_variants(chat, product_id):
+    options = db.get_variants(product_id, active_only=False)
+
+    if not options:
+        send(chat, "Ø¨Ø±Ø§ÛŒ Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ ØªÙ†ÙˆØ¹ÛŒ Ø«Ø¨Øª Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+        return
+
+    rows = []
+
+    for item in options:
+        status = "ÙØ¹Ø§Ù„" if item.get("active") else "ØºÛŒØ±ÙØ¹Ø§Ù„"
+
+        rows.append([{
+            "text": (
+                f"{item['title']} | {money(item['price'])} "
+                f"| Ù…ÙˆØ¬ÙˆØ¯ÛŒ {item['stock']} | {status}"
+            ),
+            "callback_data": f"admin_variant:{item['id']}"
+        }])
+
+    rows.append([{
+        "text": "Ø¨Ø§Ø²Ú¯Ø´Øª",
+        "callback_data": f"admin_product:{product_id}"
+    }])
+
+    send(chat, "ØªÙ†ÙˆØ¹ Ù…ÙˆØ±Ø¯Ù†Ø¸Ø± Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯:", inline(rows))
+
+
+# ==================================================
+# Ù…Ø±Ø§Ø­Ù„ Ù…ØªÙ†ÛŒ Ù…Ø¯ÛŒØ±ÛŒØª
+# ==================================================
+
+def process_admin_state(user, chat, text, state, payload):
+    if not admin_required(user):
+        clear_state(user)
+        send(chat, "Ù†Ø´Ø³Øª Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ù†Ù‚Ø¶ÛŒ Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+        return True
+
+    if state == "admin_add_title":
+        if len(text) < 2:
+            send(chat, "Ù†Ø§Ù… Ù…Ø­ØµÙˆÙ„ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.")
+            return True
+
+        payload["title"] = text
+        db.set_state(user, "admin_add_description", payload)
+        send(
+            chat,
+            "ØªÙˆØ¶ÛŒØ­Ø§Øª Ù…Ø­ØµÙˆÙ„ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯. Ø¨Ø±Ø§ÛŒ Ø¨Ø¯ÙˆÙ† ØªÙˆØ¶ÛŒØ­ØŒ - Ø¨ÙØ±Ø³ØªÛŒØ¯:"
+        )
+        return True
+
+    if state == "admin_add_description":
+        payload["description"] = "" if text == "-" else text
+        db.set_state(user, "admin_add_variant", payload)
+        send(chat, "Ù†Ø§Ù… ØªÙ†ÙˆØ¹ Ù…Ø­ØµÙˆÙ„ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+        return True
+
+    if state == "admin_add_variant":
+        if not text:
+            send(chat, "Ù†Ø§Ù… ØªÙ†ÙˆØ¹ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯.")
+            return True
+
+        payload["variant"] = text
+        db.set_state(user, "admin_add_price", payload)
+        send(chat, "Ù‚ÛŒÙ…Øª Ø±Ø§ Ø¨Ù‡ ØªÙˆÙ…Ø§Ù† Ùˆ ÙÙ‚Ø· Ø¨Ù‡â€ŒØµÙˆØ±Øª Ø¹Ø¯Ø¯ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+        return True
+
+    if state == "admin_add_price":
+        price = parse_positive_int(text)
+
+        if price is None:
+            send(chat, "Ù‚ÛŒÙ…Øª Ø¨Ø§ÛŒØ¯ Ø¹Ø¯Ø¯ÛŒ Ù…Ø«Ø¨Øª Ø¨Ø§Ø´Ø¯.")
+            return True
+
+        payload["price"] = price
+        db.set_state(user, "admin_add_stock", payload)
+        send(chat, "Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ø§ÙˆÙ„ÛŒÙ‡ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+        return True
+
+    if state == "admin_add_stock":
+        stock_text = normalize_digits(text).strip()
+
+        if (
+            not stock_text.isascii()
+            or not stock_text.isdigit()
+        ):
+            send(chat, "Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ø¨Ø§ÛŒØ¯ Ø¹Ø¯Ø¯ ØµØ­ÛŒØ­ Ùˆ ØºÛŒØ±Ù…Ù†ÙÛŒ Ø¨Ø§Ø´Ø¯.")
+            return True
+
+        stock = int(stock_text)
+
+        try:
+            product_id = db.add_product(
+                payload["title"],
+                payload["variant"],
+                payload["price"],
+                stock,
+                payload.get("description", "")
+            )
+
+        except Exception:
+            log.exception("Add product failed")
+            send(chat, "Ø«Ø¨Øª Ù…Ø­ØµÙˆÙ„ Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.")
+            return True
+
+        clear_state(user)
+        db.admin_log(user, "add_product", f"product_id={product_id}")
+        send(chat, "âœ… Ù…Ø­ØµÙˆÙ„ Ø«Ø¨Øª Ø´Ø¯.", admin_home())
+        return True
+
+    if state == "admin_payment":
+        if not text:
+            send(chat, "Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù¾Ø±Ø¯Ø§Ø®Øª Ù†Ù…ÛŒâ€ŒØªÙˆØ§Ù†Ø¯ Ø®Ø§Ù„ÛŒ Ø¨Ø§Ø´Ø¯.")
+            return True
+
+        db.set_setting("payment_info", text)
+        clear_state(user)
+        db.admin_log(user, "payment_settings", "ØªØºÛŒÛŒØ± Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù¾Ø±Ø¯Ø§Ø®Øª")
+        send(chat, "Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù¾Ø±Ø¯Ø§Ø®Øª Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯.", admin_home())
+        return True
+
+    if state == "admin_edit_product_title":
+        if len(text) < 2:
+            send(chat, "Ù†Ø§Ù… Ù…Ø­ØµÙˆÙ„ Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª.")
+            return True
+
+        payload["title"] = text
+        db.set_state(user, "admin_edit_product_desc", payload)
+        send(
+            chat,
+            "ØªÙˆØ¶ÛŒØ­Ø§Øª Ø¬Ø¯ÛŒØ¯ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯. Ø¨Ø±Ø§ÛŒ Ø®Ø§Ù„ÛŒâ€ŒÚ©Ø±Ø¯Ù† ØªÙˆØ¶ÛŒØ­Ø§ØªØŒ - Ø¨ÙØ±Ø³ØªÛŒØ¯:"
+        )
+        return True
+
+    if state == "admin_edit_product_desc":
+        description = "" if text == "-" else text
+
+        ok = db.update_product(
+            payload["product_id"],
+            title=payload["title"],
+            description=description
+        )
+
+        clear_state(user)
+        send(
+            chat,
+            "âœ… Ù…Ø´Ø®ØµØ§Øª Ù…Ø­ØµÙˆÙ„ ÙˆÛŒØ±Ø§ÛŒØ´ Ø´Ø¯." if ok else "ÙˆÛŒØ±Ø§ÛŒØ´ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯.",
+            admin_home()
+        )
+        return True
+
+    if state in (
+        "admin_variant_title",
+        "admin_variant_price",
+        "admin_variant_stock"
+    ):
+        variant_id = payload.get("variant_id")
+        field = payload.get("field")
+
+        if field == "title":
+            if not text:
+                send(chat, "Ù†Ø§Ù… ØªÙ†ÙˆØ¹ Ø®Ø§Ù„ÛŒ Ø§Ø³Øª.")
+                return True
+
+            value = text
+
+        elif field in ("price", "stock"):
+            normalized = normalize_digits(text).strip()
+
+            if (
+                not normalized.isascii()
+                or not normalized.isdigit()
+            ):
+                send(chat, "Ù…Ù‚Ø¯Ø§Ø± Ø¨Ø§ÛŒØ¯ Ø¹Ø¯Ø¯ÛŒ Ø¨Ø§Ø´Ø¯.")
+                return True
+
+            value = int(normalized)
+
+            if field == "price" and value <= 0:
+                send(chat, "Ù‚ÛŒÙ…Øª Ø¨Ø§ÛŒØ¯ Ø¨ÛŒØ´ØªØ± Ø§Ø² ØµÙØ± Ø¨Ø§Ø´Ø¯.")
+                return True
+
+        else:
+            clear_state(user)
+            send(chat, "Ù†ÙˆØ¹ ÙˆÛŒØ±Ø§ÛŒØ´ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+            return True
+
+        try:
+            ok = db.update_variant(variant_id, **{field: value})
+
+        except Exception:
+            log.exception("Variant update failed")
+            send(chat, "Ø°Ø®ÛŒØ±Ù‡ ØªØºÛŒÛŒØ± Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.")
+            return True
+
+        clear_state(user)
+        send(
+            chat,
+            "âœ… ØªØºÛŒÛŒØ± Ø°Ø®ÛŒØ±Ù‡ Ø´Ø¯." if ok else "Ø°Ø®ÛŒØ±Ù‡ ØªØºÛŒÛŒØ± Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.",
+            admin_home()
+        )
+        return True
+
+    return False
+
+
+# ==================================================
+# Ù¾ÛŒØ§Ù…â€ŒÙ‡Ø§ÛŒ Ù…ØªÙ†ÛŒ
+# ==================================================
+
+def process_message(message):
+    user = get_user(message)
+    chat = get_chat(message)
+    text = (message.get("text") or "").strip()
+
+    if not user or not chat:
+        return
+
+    if text == "/start":
+        state, _ = state_payload(user)
+
+        if state != "receipt":
+            clear_state(user)
+
+        send(chat, f"Ø¨Ù‡ {config.STORE_TITLE} Ø®ÙˆØ´ Ø¢Ù…Ø¯ÛŒØ¯.", main_menu())
+        return
+
+    if text == "/cancel":
+        state, _ = state_payload(user)
+
+        if state == "receipt":
+            send(chat, "Ø¨Ø±Ø§ÛŒ ØªÚ©Ù…ÛŒÙ„ Ø³ÙØ§Ø±Ø´ Ø¨Ø§ÛŒØ¯ Ø±Ø³ÛŒØ¯ Ø±Ø§ Ø§Ø±Ø³Ø§Ù„ Ú©Ù†ÛŒØ¯.")
+            return
+
+        clear_state(user)
+        send(chat, "Ø¹Ù…Ù„ÛŒØ§Øª Ù„ØºÙˆ Ø´Ø¯.", main_menu())
+        return
+
+    if text == "/admin":
+        if safe_int(user) != safe_int(config.ADMIN_ID):
+            send(chat, "Ø´Ù…Ø§ Ø§Ø¬Ø§Ø²Ù‡ Ø¯Ø³ØªØ±Ø³ÛŒ Ø¨Ù‡ Ù…Ø¯ÛŒØ±ÛŒØª Ø±Ø§ Ù†Ø¯Ø§Ø±ÛŒØ¯.")
+            return
+
+        if admin_required(user):
+            send(chat, "Ù¾Ù†Ù„ Ù…Ø¯ÛŒØ±ÛŒØª:", admin_home())
+        else:
+            begin_admin_login(user, chat)
+
+        return
+
+    if process_customer_state(user, chat, message):
+        return
+
+    if admin_required(user):
+        if text == "âž• Ø§ÙØ²ÙˆØ¯Ù† Ù…Ø­ØµÙˆÙ„":
+            db.set_state(user, "admin_add_title", {})
+            send(chat, "Ù†Ø§Ù… Ù…Ø­ØµÙˆÙ„ Ø¬Ø¯ÛŒØ¯ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+            return
+
+        if text == "ðŸ“¦ Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ø­ØµÙˆÙ„Ø§Øª":
+            show_admin_products(chat)
+            return
+
+        if text == "ðŸ§¾ Ø³ÙØ§Ø±Ø´â€ŒÙ‡Ø§":
+            admin_orders(chat)
+            return
+
+        if text == "ðŸ“Š Ú¯Ø²Ø§Ø±Ø´ ÙØ±ÙˆØ´":
+            report = db.sales_report()
+
+            send(
+                chat,
+                f"ðŸ“Š Ú¯Ø²Ø§Ø±Ø´ ÙØ±ÙˆØ´\n\n"
+                f"ØªØ¹Ø¯Ø§Ø¯ Ø³ÙØ§Ø±Ø´â€ŒÙ‡Ø§: {report.get('orders_count', 0)}\n"
+                f"Ù…Ø¬Ù…ÙˆØ¹ ÙØ±ÙˆØ´: {money(report.get('sales_total', 0))}",
+                admin_home()
+            )
+            return
+
+        if text == "ðŸ’³ ØªÙ†Ø¸ÛŒÙ…Ø§Øª Ù¾Ø±Ø¯Ø§Ø®Øª":
+            db.set_state(user, "admin_payment", {})
+            send(chat, "Ø§Ø·Ù„Ø§Ø¹Ø§Øª Ù¾Ø±Ø¯Ø§Ø®Øª Ø¬Ø¯ÛŒØ¯ Ø±Ø§ Ø§Ø±Ø³Ø§Ù„ Ú©Ù†ÛŒØ¯:")
+            return
+
+        if text == "ðŸ‘¥ Ù…Ø´ØªØ±ÛŒØ§Ù†":
+            count = db.customers_count()
+            send(
+                chat,
+                f"ØªØ¹Ø¯Ø§Ø¯ Ù…Ø´ØªØ±ÛŒØ§Ù† Ø¯Ø§Ø±Ø§ÛŒ Ø³ÙØ§Ø±Ø´: {count}",
+                admin_home()
+            )
+            return
+
+        if text == "ðŸšª Ø®Ø±ÙˆØ¬ Ø§Ø² Ù…Ø¯ÛŒØ±ÛŒØª":
+            db.admin_logout(user)
+            clear_state(user)
+            db.admin_log(user, "admin_logout", "Ø®Ø±ÙˆØ¬ Ø§Ø² Ù…Ø¯ÛŒØ±ÛŒØª")
+            send(chat, "Ø§Ø² Ù¾Ù†Ù„ Ù…Ø¯ÛŒØ±ÛŒØª Ø®Ø§Ø±Ø¬ Ø´Ø¯ÛŒØ¯.", main_menu())
+            return
+
+    if text == "ðŸ› Ù…Ø­ØµÙˆÙ„Ø§Øª":
+        show_products(chat)
+        return
+
+    if text == "ðŸ§º Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯":
+        show_cart(user, chat)
+        return
+
+    if text == "ðŸ“¦ Ø³ÙØ§Ø±Ø´â€ŒÙ‡Ø§ÛŒ Ù…Ù†":
+        orders = db.get_user_orders(user)
+
+        if not orders:
+            send(chat, "Ù‡Ù†ÙˆØ² Ø³ÙØ§Ø±Ø´ÛŒ Ø«Ø¨Øª Ù†Ú©Ø±Ø¯Ù‡â€ŒØ§ÛŒØ¯.")
+            return
+
+        for order in orders:
+            send(
+                chat,
+                f"Ø³ÙØ§Ø±Ø´ Ø´Ù…Ø§Ø±Ù‡ {order['id']}\n"
+                f"Ù…Ø¨Ù„Øº: {money(order.get('final_total') or order.get('total'))}\n"
+                f"ÙˆØ¶Ø¹ÛŒØª Ù¾Ø±Ø¯Ø§Ø®Øª: {order.get('payment_status', '-')}"
+            )
+        return
+
+    if text == "ðŸ‘¤ Ù¾Ø±ÙˆÙØ§ÛŒÙ„":
+        send(chat, f"Ø´Ù†Ø§Ø³Ù‡ Ú©Ø§Ø±Ø¨Ø±ÛŒ Ø´Ù…Ø§: {user}")
+        return
+
+    if text == "ðŸ”Ž Ø¬Ø³ØªØ¬Ùˆ":
+        send(chat, "Ù‚Ø§Ø¨Ù„ÛŒØª Ø¬Ø³ØªØ¬Ùˆ Ù‡Ù†ÙˆØ² ØªÚ©Ù…ÛŒÙ„ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+        return
+
+    if text == "â­ Ø¹Ù„Ø§Ù‚Ù‡â€ŒÙ…Ù†Ø¯ÛŒâ€ŒÙ‡Ø§":
+        send(chat, "ÙÙ‡Ø±Ø³Øª Ø¹Ù„Ø§Ù‚Ù‡â€ŒÙ…Ù†Ø¯ÛŒâ€ŒÙ‡Ø§ Ù‡Ù†ÙˆØ² ØªÚ©Ù…ÛŒÙ„ Ù†Ø´Ø¯Ù‡ Ø§Ø³Øª.")
+        return
+
+    if text == "ðŸ¤ Ù¾Ø´ØªÛŒØ¨Ø§Ù†ÛŒ":
+        send(chat, "Ø¨Ø±Ø§ÛŒ Ù¾Ø´ØªÛŒØ¨Ø§Ù†ÛŒ Ø¨Ø§ Ù…Ø¯ÛŒØ± ÙØ±ÙˆØ´Ú¯Ø§Ù‡ Ø¯Ø± Ø§Ø±ØªØ¨Ø§Ø· Ø¨Ø§Ø´ÛŒØ¯.")
+        return
+
+    send(chat, "Ø§Ø² Ù…Ù†ÙˆÛŒ Ø²ÛŒØ± Ø§Ø³ØªÙØ§Ø¯Ù‡ Ú©Ù†ÛŒØ¯.", main_menu())
+
+
+# ==================================================
+# Ø¯Ú©Ù…Ù‡â€ŒÙ‡Ø§ÛŒ Ø´ÛŒØ´Ù‡â€ŒØ§ÛŒ
+# ==================================================
+
+def process_callback(callback):
+    user = get_callback_user(callback)
+    callback_id = callback.get("id")
+    message = callback.get("message") or {}
+    chat = get_chat(message)
+    data = callback.get("data", "")
+
+    answer_callback(callback_id)
+
+    if not user or not chat:
+        return
+
+    if data == "menu":
+        send(chat, "Ù…Ù†ÙˆÛŒ Ø§ØµÙ„ÛŒ:", main_menu())
+        return
+
+    if data == "cancel":
+        state, _ = state_payload(user)
+
+        if state == "receipt":
+            send(chat, "Ø¨Ø±Ø§ÛŒ ØªÚ©Ù…ÛŒÙ„ Ø³ÙØ§Ø±Ø´ Ø¨Ø§ÛŒØ¯ Ø±Ø³ÛŒØ¯ Ø±Ø§ Ø§Ø±Ø³Ø§Ù„ Ú©Ù†ÛŒØ¯.")
+            return
+
+        clear_state(user)
+        send(chat, "Ø¹Ù…Ù„ÛŒØ§Øª Ù„ØºÙˆ Ø´Ø¯.", main_menu())
+        return
+
+    # --------------------------------------------------
+    # Ù…Ø­ØµÙˆÙ„Ø§Øª
+    # --------------------------------------------------
+
+    if data.startswith("product:"):
+        try:
+            product_id = int(data.split(":", 1)[1])
+            show_product(chat, product_id)
+        except (ValueError, IndexError):
+            send(chat, "Ù…Ø­ØµÙˆÙ„ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("variant:"):
+        try:
+            variant_id = int(data.split(":", 1)[1])
+            item = db.get_variant(variant_id)
+
+            if not item or not item.get("active"):
+                send(chat, "Ø§ÛŒÙ† ØªÙ†ÙˆØ¹ Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.")
+                return
+
+            product = db.get_product(item["product_id"])
+
+            if not product or not product.get("active"):
+                send(chat, "Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.")
+                return
+
+            if safe_int(item.get("stock")) <= 0:
+                send(chat, "Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ø§ÛŒÙ† ØªÙ†ÙˆØ¹ Ø¨Ù‡ Ù¾Ø§ÛŒØ§Ù† Ø±Ø³ÛŒØ¯Ù‡ Ø§Ø³Øª.")
+                return
+
+            send(
+                chat,
+                f"ØªÙ†ÙˆØ¹: {item['title']}\n"
+                f"Ù‚ÛŒÙ…Øª: {money(item['price'])}\n"
+                f"Ù…ÙˆØ¬ÙˆØ¯ÛŒ: {item['stock']}\n\n"
+                "ØªØ¹Ø¯Ø§Ø¯ Ø±Ø§ Ø§Ù†ØªØ®Ø§Ø¨ Ú©Ù†ÛŒØ¯:",
+                quantities(variant_id)
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "ØªÙ†ÙˆØ¹ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("qty:"):
+        try:
+            _, variant_id, quantity = data.split(":")
+            variant_id = int(variant_id)
+            quantity = int(quantity)
+
+            if quantity < 1 or quantity > 9:
+                send(chat, "ØªØ¹Ø¯Ø§Ø¯ Ø§Ù†ØªØ®Ø§Ø¨ÛŒ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+                return
+
+            item = db.get_variant(variant_id)
+
+            if not item or not item.get("active"):
+                send(chat, "Ø§ÛŒÙ† ØªÙ†ÙˆØ¹ Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.")
+                return
+
+            product = db.get_product(item["product_id"])
+
+            if not product or not product.get("active"):
+                send(chat, "Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.")
+                return
+
+            if quantity > safe_int(item.get("stock")):
+                send(chat, "Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ú©Ø§ÙÛŒ Ù†ÛŒØ³Øª.")
+                return
+
+            send(
+                chat,
+                f"ØªØ¹Ø¯Ø§Ø¯ Ø§Ù†ØªØ®Ø§Ø¨ÛŒ: {quantity}\n"
+                f"Ù‚ÛŒÙ…Øª: {money(item['price'] * quantity)}",
+                inline([
+                    [{
+                        "text": "Ø§ÙØ²ÙˆØ¯Ù† Ø¨Ù‡ Ø³Ø¨Ø¯",
+                        "callback_data": f"add:{variant_id}:{quantity}"
+                    }],
+                    [{
+                        "text": "Ø¨Ø§Ø²Ú¯Ø´Øª",
+                        "callback_data": f"variant:{variant_id}"
+                    }]
+                ])
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "Ø¯Ø±Ø®ÙˆØ§Ø³Øª Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("add:"):
+        try:
+            _, variant_id, quantity = data.split(":")
+            variant_id = int(variant_id)
+            quantity = int(quantity)
+
+            if quantity < 1 or quantity > 9:
+                send(chat, "ØªØ¹Ø¯Ø§Ø¯ Ø§Ù†ØªØ®Ø§Ø¨ÛŒ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+                return
+
+            item = db.get_variant(variant_id)
+
+            if not item or not item.get("active"):
+                send(chat, "Ø§ÛŒÙ† ØªÙ†ÙˆØ¹ Ø¯ÛŒÚ¯Ø± Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.")
+                return
+
+            product = db.get_product(item["product_id"])
+
+            if not product or not product.get("active"):
+                send(chat, "Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ Ø¯ÛŒÚ¯Ø± Ø¯Ø± Ø¯Ø³ØªØ±Ø³ Ù†ÛŒØ³Øª.")
+                return
+
+            if quantity > safe_int(item.get("stock")):
+                send(chat, "Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ú©Ø§ÙÛŒ Ù†ÛŒØ³Øª.")
+                return
+
+            db.add_cart(user, variant_id, quantity)
+            send(chat, "âœ… Ù…Ø­ØµÙˆÙ„ Ø¨Ù‡ Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ø§Ø¶Ø§ÙÙ‡ Ø´Ø¯.", main_menu())
+
+        except ValueError as exc:
+            send(chat, str(exc))
+
+        except Exception:
+            log.exception("Add to cart failed")
+            send(chat, "Ø§ÙØ²ÙˆØ¯Ù† Ø¨Ù‡ Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.")
+        return
+
+    # --------------------------------------------------
+    # Ø®Ø±ÛŒØ¯
+    # --------------------------------------------------
+
+    if data == "checkout":
+        start_checkout(user, chat)
+        return
+
+    if data.startswith("shipping:"):
+        shipping = data.split(":", 1)[1]
+
+        if shipping not in ("post", "tipax"):
+            send(chat, "Ø±ÙˆØ´ Ø§Ø±Ø³Ø§Ù„ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+            return
+
+        begin_name(user, chat, shipping)
+        return
+
+    if data == "cart_clear":
+        db.clear_cart(user)
+        send(chat, "Ø³Ø¨Ø¯ Ø®Ø±ÛŒØ¯ Ø®Ø§Ù„ÛŒ Ø´Ø¯.", main_menu())
+        return
+
+    # --------------------------------------------------
+    # Ù¾Ù†Ù„ Ù…Ø¯ÛŒØ±ÛŒØª
+    # --------------------------------------------------
+
+    admin_actions = (
+        "admin_home",
+        "admin_products",
+        "admin_product:",
+        "admin_variant:",
+        "edit_product:",
+        "edit_variants:",
+        "variant_title:",
+        "variant_price:",
+        "variant_stock:",
+        "toggle_product:",
+        "confirm:",
+        "approve:",
+        "reject:"
+    )
+
+    if data.startswith(admin_actions):
+        if not admin_required(user):
+            send(chat, "Ø¯Ø³ØªØ±Ø³ÛŒ Ù…Ø¯ÛŒØ±ÛŒØª Ù…Ø¹ØªØ¨Ø± Ù†ÛŒØ³Øª. Ø¯ÙˆØ¨Ø§Ø±Ù‡ ÙˆØ§Ø±Ø¯ Ø´ÙˆÛŒØ¯.")
+            return
+
+    if data == "admin_home":
+        send(chat, "Ù¾Ù†Ù„ Ù…Ø¯ÛŒØ±ÛŒØª:", admin_home())
+        return
+
+    if data == "admin_products":
+        show_admin_products(chat)
+        return
+
+    if data.startswith("admin_product:"):
+        try:
+            show_admin_product(chat, int(data.split(":", 1)[1]))
+        except (ValueError, IndexError):
+            send(chat, "Ø´Ù†Ø§Ø³Ù‡ Ù…Ø­ØµÙˆÙ„ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("edit_product:"):
+        try:
+            product_id = int(data.split(":", 1)[1])
+            product = db.get_product(product_id)
+
+            if not product:
+                send(chat, "Ù…Ø­ØµÙˆÙ„ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+                return
+
+            set_admin_state(
+                user,
+                "admin_edit_product_title",
+                {"product_id": product_id}
+            )
+            send(chat, "Ù†Ø§Ù… Ø¬Ø¯ÛŒØ¯ Ù…Ø­ØµÙˆÙ„ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:")
+
+        except (ValueError, IndexError):
+            send(chat, "Ø´Ù†Ø§Ø³Ù‡ Ù…Ø­ØµÙˆÙ„ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("edit_variants:"):
+        try:
+            show_admin_variants(chat, int(data.split(":", 1)[1]))
+        except (ValueError, IndexError):
+            send(chat, "Ø´Ù†Ø§Ø³Ù‡ Ù…Ø­ØµÙˆÙ„ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("admin_variant:"):
+        try:
+            variant_id = int(data.split(":", 1)[1])
+            item = db.get_variant(variant_id)
+
+            if not item:
+                send(chat, "ØªÙ†ÙˆØ¹ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+                return
+
+            send(
+                chat,
+                f"ØªÙ†ÙˆØ¹: {item['title']}\n"
+                f"Ù‚ÛŒÙ…Øª: {money(item['price'])}\n"
+                f"Ù…ÙˆØ¬ÙˆØ¯ÛŒ: {item['stock']}",
+                admin_variant_menu(variant_id)
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "Ø´Ù†Ø§Ø³Ù‡ ØªÙ†ÙˆØ¹ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    variant_fields = {
+        "variant_title": (
+            "title",
+            "admin_variant_title",
+            "Ù†Ø§Ù… Ø¬Ø¯ÛŒØ¯ ØªÙ†ÙˆØ¹ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:"
+        ),
+        "variant_price": (
+            "price",
+            "admin_variant_price",
+            "Ù‚ÛŒÙ…Øª Ø¬Ø¯ÛŒØ¯ Ø±Ø§ Ø¨Ù‡ ØªÙˆÙ…Ø§Ù† ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:"
+        ),
+        "variant_stock": (
+            "stock",
+            "admin_variant_stock",
+            "Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ø¬Ø¯ÛŒØ¯ Ø±Ø§ ÙˆØ§Ø±Ø¯ Ú©Ù†ÛŒØ¯:"
+        )
+    }
+
+    for prefix, details in variant_fields.items():
+        if data.startswith(prefix + ":"):
+            try:
+                variant_id = int(data.split(":", 1)[1])
+                field, state, prompt = details
+
+                if not db.get_variant(variant_id):
+                    send(chat, "ØªÙ†ÙˆØ¹ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+                    return
+
+                set_admin_state(
+                    user,
+                    state,
+                    {
+                        "variant_id": variant_id,
+                        "field": field
+                    }
+                )
+                send(chat, prompt)
+
+            except (ValueError, IndexError):
+                send(chat, "Ø´Ù†Ø§Ø³Ù‡ ØªÙ†ÙˆØ¹ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+            return
+
+    if data.startswith("toggle_product:"):
+        try:
+            product_id = int(data.split(":", 1)[1])
+
+            if not db.get_product(product_id):
+                send(chat, "Ù…Ø­ØµÙˆÙ„ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+                return
+
+            send(
+                chat,
+                "Ø§Ø² ØªØºÛŒÛŒØ± ÙˆØ¶Ø¹ÛŒØª Ø§ÛŒÙ† Ù…Ø­ØµÙˆÙ„ Ù…Ø·Ù…Ø¦Ù† Ù‡Ø³ØªÛŒØ¯ØŸ",
+                admin_confirm("toggle_product", product_id)
+            )
+
+        except (ValueError, IndexError):
+            send(chat, "Ø´Ù†Ø§Ø³Ù‡ Ù…Ø­ØµÙˆÙ„ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+        return
+
+    if data.startswith("confirm:"):
+        try:
+            _, action, item_id = data.split(":")
+            item_id = int(item_id)
+
+            if action == "toggle_product":
+                result = db.toggle_product(item_id)
+
+                if result:
+                    db.admin_log(
+                        user,
+                        "toggle_product",
+                        f"product_id={item_id}"
+                    )
+                    send(chat, "ÙˆØ¶Ø¹ÛŒØª Ù…Ø­ØµÙˆÙ„ ØªØºÛŒÛŒØ± Ú©Ø±Ø¯.")
+                    show_admin_product(chat, item_id)
+                else:
+                    send(chat, "ØªØºÛŒÛŒØ± ÙˆØ¶Ø¹ÛŒØª Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯.")
+            else:
+                send(chat, "Ø¹Ù…Ù„ÛŒØ§Øª ØªØ£ÛŒÛŒØ¯ Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+
+        except (ValueError, IndexError):
+            send(chat, "Ø¯Ø±Ø®ÙˆØ§Ø³Øª Ù†Ø§Ù…Ø¹ØªØ¨Ø± Ø§Ø³Øª.")
+
+        except Exception:
+            log.exception("Confirmation action failed")
+            send(chat, "Ø§Ø¬Ø±Ø§ÛŒ Ø¹Ù…Ù„ÛŒØ§Øª Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.")
+        return
+
+    if data.startswith("approve:"):
+        try:
+            order_id = int(data.split(":", 1)[1])
+            order = db.get_order(order_id)
+
+            if not order:
+                send(chat, "Ø³ÙØ§Ø±Ø´ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+                return
+
+            success = approve_order_safely(order_id)
+
+            if success:
+                db.admin_log(
+                    user,
+                    "approve_order",
+                    f"order_id={order_id}"
+                )
+
+                try:
+                    send(
+                        order["user_id"],
+                        f"âœ… Ù¾Ø±Ø¯Ø§Ø®Øª Ø³ÙØ§Ø±Ø´ Ø´Ù…Ø§Ø±Ù‡ {order_id} ØªØ£ÛŒÛŒØ¯ Ø´Ø¯."
+                    )
+                except Exception:
+                    log.exception("Customer approval notification failed")
+
+                send(chat, "Ù¾Ø±Ø¯Ø§Ø®Øª ØªØ£ÛŒÛŒØ¯ Ø´Ø¯.")
+            else:
+                send(chat, "Ø§ÛŒÙ† Ø³ÙØ§Ø±Ø´ Ù‚Ø§Ø¨Ù„ ØªØ£ÛŒÛŒØ¯ Ù†ÛŒØ³Øª.")
+
+        except Exception:
+            log.exception("Approve order failed")
+            send(chat, "ØªØ£ÛŒÛŒØ¯ Ø³ÙØ§Ø±Ø´ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯.")
+        return
+
+    if data.startswith("reject:"):
+        try:
+            order_id = int(data.split(":", 1)[1])
+            order = db.get_order(order_id)
+
+            if not order:
+                send(chat, "Ø³ÙØ§Ø±Ø´ Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.")
+                return
+
+            success = reject_order_safely(order_id)
+
+            if success:
+                db.admin_log(
+                    user,
+                    "reject_order",
+                    f"order_id={order_id}"
+                )
+
+                try:
+                    send(
+                        order["user_id"],
+                        f"Ù¾Ø±Ø¯Ø§Ø®Øª Ø³ÙØ§Ø±Ø´ Ø´Ù…Ø§Ø±Ù‡ {order_id} Ø±Ø¯ Ø´Ø¯. "
+                        "Ø¨Ø±Ø§ÛŒ Ù¾ÛŒÚ¯ÛŒØ±ÛŒ Ø¨Ø§ Ù¾Ø´ØªÛŒØ¨Ø§Ù†ÛŒ ØªÙ…Ø§Ø³ Ø¨Ú¯ÛŒØ±ÛŒØ¯."
+                    )
+                except Exception:
+                    log.exception("Customer rejection notification failed")
+
+                send(chat, "Ø³ÙØ§Ø±Ø´ Ø±Ø¯ Ø´Ø¯ Ùˆ Ù…ÙˆØ¬ÙˆØ¯ÛŒ Ø§Ù‚Ù„Ø§Ù… Ø¨Ø±Ú¯Ø´Øª Ø¯Ø§Ø¯Ù‡ Ø´Ø¯.")
+            else:
+                send(chat, "Ø§ÛŒÙ† Ø³ÙØ§Ø±Ø´ Ù‚Ø§Ø¨Ù„ Ø±Ø¯ Ú©Ø±Ø¯Ù† Ù†ÛŒØ³Øª.")
+
+        except Exception:
+            log.exception("Reject order failed")
+            send(chat, "Ø±Ø¯ Ø³ÙØ§Ø±Ø´ Ø§Ù†Ø¬Ø§Ù… Ù†Ø´Ø¯.")
+        return
+
+
+# ==================================================
+# Ø¯Ø±ÛŒØ§ÙØª Ø¨Ù‡â€ŒØ±ÙˆØ²Ø±Ø³Ø§Ù†ÛŒâ€ŒÙ‡Ø§
+# ==================================================
+
+def handle_update(update):
+    update_id = update.get("update_id")
+
+    if update_id is None:
+        return
+
+    with db.connect() as con:
+        exists = con.execute(
+            "SELECT 1 FROM processed_updates WHERE update_id = ?",
+            (update_id,)
+        ).fetchone()
+
+    if exists:
+        return
+
+    message = update.get("message")
+
+    if message:
+        if message.get("photo"):
+            process_photo(
+                get_user(message),
+                get_chat(message),
+                message
+            )
+        else:
+            process_message(message)
+
+    callback = update.get("callback_query")
+
+    if callback:
+        process_callback(callback)
+
+    with db.connect() as con:
+        con.execute(
+            """
+            INSERT OR IGNORE INTO processed_updates (update_id)
+            VALUES (?)
+            """,
+            (update_id,)
+        )
+
+
+# ==================================================
+# Ø§Ø¬Ø±Ø§ÛŒ Ø±Ø¨Ø§Øª
+# ==================================================
+
+def main():
+    db.init_db()
+    log.info("Bot started")
+
+    offset = None
+
+    try:
+        while True:
+            try:
+                updates = api.updates(
+                    offset=offset,
+                    timeout=config.POLLING_TIMEOUT
+                ) or []
+
+                for update in updates:
+                    try:
+                        handle_update(update)
+                        offset = update["update_id"] + 1
+
+                    except Exception:
+                        log.exception(
+                            "Update processing failed: update_id=%s",
+                            update.get("update_id")
+                        )
+
+            except KeyboardInterrupt:
+                break
+
+            except Exception:
+                log.exception("Polling error")
+                time.sleep(3)
+
+    finally:
+        api.close()
+        log.info("Bot stopped")
+
+
+if __name__ == "__main__":
+    main()
+

@@ -1,0 +1,1231 @@
+﻿
+
+========== app.py ==========
+
+import time
+import json
+import logging
+import re
+
+import config
+import db
+
+from bale_api import BaleAPI
+from keyboards import (
+    main_menu,
+    inline,
+    variants,
+    quantities,
+    cart_menu,
+    shipping_menu,
+    admin_order_menu
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+api = BaleAPI(config.BOT_TOKEN)
+selections = {}
+
+
+def send(chat, text, keyboard=None):
+    api.send(chat, text, keyboard)
+
+
+def money(value):
+    return f"{value:,} تومان"
+
+
+def show_product(chat, pid):
+    product, options = db.get_product(pid)
+
+    if not product:
+        send(chat, "این محصول پیدا نشد یا موجود نیست.")
+        return
+
+    if not options:
+        send(chat, product["title"] + "\nتنوعی ثبت نشده است.")
+        return
+
+    send(
+        chat,
+        f"🛍 {product['title']}\n\n"
+        "لطفاً یکی از گزینه‌ها را انتخاب کنید:",
+        variants(options)
+    )
+
+
+def show_cart(user, chat):
+    items = db.cart(user)
+
+    if not items:
+        send(chat, "🧺 سبد خرید شما خالی است.")
+        return
+
+    total = sum(item["total"] for item in items)
+
+    lines = ["🧺 سبد خرید شما:\n"]
+
+    for item in items:
+        lines.append(
+            f"• {item['title']}\n"
+            f"  تنوع: {item['variant']}\n"
+            f"  تعداد: {item['quantity']}\n"
+            f"  مبلغ: {money(item['total'])}\n"
+        )
+
+    lines.append(f"\nمبلغ کل: {money(total)}")
+
+    send(chat, "\n".join(lines), cart_menu())
+
+
+def start_checkout(user, chat):
+    if not db.cart(user):
+        send(chat, "سبد خرید شما خالی است.")
+        return
+
+    send(
+        chat,
+        "🚚 روش ارسال سفارش را انتخاب کنید:",
+        shipping_menu()
+    )
+
+
+def begin_name(user, chat, shipping):
+    db.set_state(
+        user,
+        "name",
+        json.dumps({"shipping": shipping}, ensure_ascii=False)
+    )
+
+    send(chat, "نام و نام خانوادگی تحویل‌گیرنده را وارد کنید:")
+
+
+def process_customer_message(user, chat, text):
+    state = db.get_state(user)
+
+    if not state:
+        return False
+
+    stage = state["state"]
+
+    try:
+        info = json.loads(state["payload"] or "{}")
+    except json.JSONDecodeError:
+        db.clear_state(user)
+        send(chat, "خطایی رخ داد. لطفاً خرید را دوباره آغاز کنید.")
+        return True
+
+    if stage == "name":
+        if len(text) < 4 or len(text) > 100:
+            send(chat, "لطفاً نام و نام خانوادگی معتبر وارد کنید.")
+            return True
+
+        info["name"] = text
+
+        db.set_state(
+            user,
+            "phone",
+            json.dumps(info, ensure_ascii=False)
+        )
+
+        send(chat, "شماره تماس تحویل‌گیرنده را وارد کنید:")
+        return True
+
+    if stage == "phone":
+        phone = re.sub(r"[\s\-]", "", text)
+
+        if not re.fullmatch(r"(?:\+98|0098|0)?9\d{9}", phone):
+            send(chat, "شماره موبایل معتبر نیست. دوباره وارد کنید.")
+            return True
+
+        if phone.startswith("+98"):
+            phone = "0" + phone[3:]
+        elif phone.startswith("0098"):
+            phone = "0" + phone[4:]
+        elif not phone.startswith("0"):
+            phone = "0" + phone
+
+        info["phone"] = phone
+
+        db.set_state(
+            user,
+            "postal",
+            json.dumps(info, ensure_ascii=False)
+        )
+
+        send(chat, "کد پستی ۱۰ رقمی را وارد کنید:")
+        return True
+
+    if stage == "postal":
+        postal = re.sub(r"\s", "", text)
+
+        if not re.fullmatch(r"\d{10}", postal):
+            send(chat, "کد پستی باید دقیقاً ۱۰ رقم باشد.")
+            return True
+
+        info["postal_code"] = postal
+
+        db.set_state(
+            user,
+            "address",
+            json.dumps(info, ensure_ascii=False)
+        )
+
+        send(chat, "نشانی کامل محل تحویل را وارد کنید:")
+        return True
+
+    if stage == "address":
+        if len(text) < 10 or len(text) > 1000:
+            send(chat, "نشانی باید کامل‌تر باشد. دوباره وارد کنید.")
+            return True
+
+        info["address"] = text
+
+        result = db.create_order(user, info)
+
+        db.clear_state(user)
+
+        if not result:
+            send(
+                chat,
+                "ثبت سفارش انجام نشد. ممکن است موجودی یکی از "
+                "محصولات کافی نباشد.\nسبد خرید را بررسی کنید."
+            )
+            return True
+
+        order_id, total = result
+
+        db.set_state(
+            user,
+            "receipt",
+            json.dumps({"order_id": order_id})
+        )
+
+        summary = (
+            f"✅ سفارش شما ثبت شد.\n\n"
+            f"شماره سفارش: #{order_id}\n"
+            f"مبلغ کالاها: {money(total)}\n"
+            f"روش ارسال: {info['shipping']}\n"
+            f"تحویل‌گیرنده: {info['name']}\n"
+            f"شماره تماس: {info['phone']}\n"
+            f"کد پستی: {info['postal_code']}\n"
+            f"نشانی: {info['address']}\n\n"
+            f"💳 اطلاعات پرداخت:\n{config.PAYMENT_INFO}\n\n"
+            "پس از پرداخت، تصویر رسید را همین‌جا ارسال کنید."
+        )
+
+        send(chat, summary)
+        return True
+
+    if stage == "receipt":
+        send(
+            chat,
+            "لطفاً تصویر رسید پرداخت را به‌صورت عکس ارسال کنید."
+        )
+        return True
+
+    return False
+
+
+def process_photo(message):
+    user = message.get("from", {}).get("id")
+    chat = message.get("chat", {}).get("id")
+
+    if not user or not chat:
+        return
+
+    state = db.get_state(user)
+
+    if not state or state["state"] != "receipt":
+        send(chat, "در حال حاضر سفارش در انتظار دریافت رسید ندارید.")
+        return
+
+    try:
+        info = json.loads(state["payload"])
+        order_id = int(info["order_id"])
+    except (ValueError, KeyError, json.JSONDecodeError):
+        db.clear_state(user)
+        send(chat, "اطلاعات سفارش معتبر نیست. با پشتیبانی تماس بگیرید.")
+        return
+
+    photos = message.get("photo", [])
+
+    if not photos:
+        send(chat, "تصویر رسید دریافت نشد.")
+        return
+
+    file_id = photos[-1].get("file_id")
+
+    if not file_id:
+        send(chat, "دریافت تصویر ناموفق بود. دوباره ارسال کنید.")
+        return
+
+    order = db.get_order(order_id)
+
+    if not order or order["user_id"] != user:
+        db.clear_state(user)
+        send(chat, "سفارش پیدا نشد.")
+        return
+
+    if not db.submit_receipt(order_id, file_id):
+        send(chat, "این سفارش قبلاً رسید دریافت کرده یا وضعیت آن تغییر کرده است.")
+        db.clear_state(user)
+        return
+
+    db.clear_state(user)
+
+    details = (
+        f"🔔 سفارش جدید برای بررسی مدیر\n\n"
+        f"شماره سفارش: #{order_id}\n"
+        f"شناسه مشتری: {user}\n"
+        f"نام: {order['receiver_name']}\n"
+        f"تلفن: {order['phone']}\n"
+        f"کد پستی: {order['postal_code']}\n"
+        f"نشانی: {order['address']}\n"
+        f"روش ارسال: {order['shipping_method']}\n"
+        f"مبلغ: {money(order['total'])}\n\n"
+        "تصویر رسید را بررسی کنید."
+    )
+
+    try:
+        send(
+            config.ADMIN_ID,
+            details,
+            admin_order_menu(order_id)
+        )
+
+        api.send_photo(
+            config.ADMIN_ID,
+            file_id,
+            f"رسید سفارش #{order_id}"
+        )
+
+    except Exception:
+        logging.exception("خطا در ارسال رسید به مدیر")
+        send(
+            chat,
+            "رسید دریافت شد، اما ارسال آن برای مدیر با مشکل روبه‌رو شد. "
+            "لطفاً با پشتیبانی تماس بگیرید."
+        )
+        return
+
+    send(
+        chat,
+        "📨 رسید شما دریافت شد.\n"
+        "سفارش در انتظار بررسی مدیر است.\n"
+        "پس از بررسی، نتیجه برای شما ارسال می‌شود."
+    )
+
+
+def process_message(message):
+    chat = message.get("chat", {}).get("id")
+    user = message.get("from", {}).get("id")
+
+    if not chat or not user:
+        return
+
+    text = (message.get("text") or "").strip()
+
+    if message.get("photo"):
+        process_photo(message)
+        return
+
+    if text == "/cancel":
+        state = db.get_state(user)
+
+        if state and state["state"] == "receipt":
+            send(chat, "سفارش ثبت شده و در انتظار رسید است. لغو آن باید توسط مدیر انجام شود.")
+            return
+
+        db.clear_state(user)
+        send(chat, "عملیات جاری لغو شد.", main_menu())
+        return
+
+    if text.startswith("/start"):
+        db.clear_state(user)
+        parts = text.split(maxsplit=1)
+
+        if len(parts) == 2 and parts[1].startswith("product_"):
+            try:
+                pid = int(parts[1].split("_", 1)[1])
+                show_product(chat, pid)
+            except ValueError:
+                send(chat, "شناسه محصول نامعتبر است.")
+            return
+
+        send(
+            chat,
+            f"به {config.STORE_TITLE} خوش آمدید.",
+            main_menu()
+        )
+        return
+
+    if user == config.ADMIN_ID and text.startswith("/addproduct "):
+        try:
+            raw = text[len("/addproduct "):]
+            pid, title, price, stock, variant = [
+                x.strip() for x in raw.split("|", 4)
+            ]
+
+            db.add_product(
+                int(pid),
+                title,
+                int(price),
+                int(stock),
+                variant
+            )
+
+            send(chat, "✅ محصول و تنوع آن ثبت شدند.")
+
+        except (ValueError, TypeError):
+            send(
+                chat,
+                "قالب صحیح:\n"
+                "/addproduct شناسه|نام محصول|قیمت|موجودی|تنوع"
+            )
+
+        return
+
+    if process_customer_message(user, chat, text):
+        return
+
+    if text == "🧺 سبد خرید":
+        show_cart(user, chat)
+
+    elif text == "🛍 محصولات":
+        send(chat, "برای مشاهده محصول، پیوند خرید همان محصول را باز کنید.")
+
+    elif text in ("منوی اصلی", "/menu"):
+        send(chat, "منوی اصلی", main_menu())
+
+    elif text == "🔎 جستجو":
+        send(chat, "جستجوی محصولات در مرحله توسعه است.")
+
+    elif text == "👤 پروفایل":
+        send(chat, f"شناسه مشتری شما: {user}")
+
+    elif text == "💳 کیف پول":
+        send(chat, "موجودی کیف پول: ۰ تومان")
+
+    elif text == "⭐ علاقه‌مندی‌ها":
+        send(chat, "لیست علاقه‌مندی‌ها خالی است.")
+
+    elif text == "📦 سفارشات من":
+        orders = db.get_user_orders(user)
+
+        if not orders:
+            send(chat, "هنوز سفارشی ثبت نکرده‌اید.")
+        else:
+            lines = ["📦 سفارش‌های شما:\n"]
+
+            statuses = {
+                "awaiting_receipt": "در انتظار رسید",
+                "under_review": "در حال بررسی",
+                "approved": "تأیید شده",
+                "rejected": "رد شده"
+            }
+
+            for order in orders:
+                status = statuses.get(
+                    order["status"],
+                    order["status"]
+                )
+
+                lines.append(
+                    f"#{order['id']} | {money(order['total'])}\n"
+                    f"وضعیت: {status}\n"
+                )
+
+            send(chat, "\n".join(lines))
+
+    elif text == "🤝 ثبت همکاری":
+        send(chat, "برای ثبت همکاری با مدیر فروشگاه تماس بگیرید.")
+
+
+def process_callback(query):
+    callback_id = query.get("id")
+    data = query.get("data", "")
+    user = query.get("from", {}).get("id")
+    chat = query.get("message", {}).get("chat", {}).get("id")
+
+    if callback_id:
+        api.answer(callback_id)
+
+    if not user or not chat:
+        return
+
+    if data == "menu":
+        send(chat, "منوی اصلی", main_menu())
+
+    elif data.startswith("variant:"):
+        try:
+            vid = int(data.split(":")[1])
+            selections[user] = {
+                "variant": vid,
+                "quantity": 1
+            }
+            send(chat, "تعداد موردنظر را انتخاب کنید:", quantities(vid))
+        except ValueError:
+            send(chat, "انتخاب نامعتبر است.")
+
+    elif data.startswith("qty:"):
+        try:
+            _, vid, qty = data.split(":")
+            vid = int(vid)
+            qty = int(qty)
+
+            if not 1 <= qty <= 18:
+                return
+
+            selections[user] = {
+                "variant": vid,
+                "quantity": qty
+            }
+
+            send(
+                chat,
+                f"تعداد انتخابی: {qty}",
+                inline([[
+                    {
+                        "text": "افزودن به سبد خرید",
+                        "callback_data": f"add:{vid}"
+                    }
+                ]])
+            )
+        except ValueError:
+            send(chat, "انتخاب نامعتبر است.")
+
+    elif data.startswith("add:"):
+        try:
+            vid = int(data.split(":")[1])
+        except ValueError:
+            return
+
+        selection = selections.get(user)
+
+        if not selection or selection["variant"] != vid:
+            send(chat, "انتخاب تعداد منقضی شده است.")
+            return
+
+        if db.add_cart(user, vid, selection["quantity"]):
+            selections.pop(user, None)
+
+            send(
+                chat,
+                "✅ کالای انتخابی به سبد خرید اضافه شد.",
+                inline([[
+                    {
+                        "text": "ادامه خرید",
+                        "callback_data": "menu"
+                    },
+                    {
+                        "text": "تکمیل خرید",
+                        "callback_data": "checkout"
+                    }
+                ]])
+            )
+        else:
+            send(chat, "موجودی کافی نیست.")
+
+    elif data == "checkout":
+        start_checkout(user, chat)
+
+    elif data.startswith("shipping:"):
+        shipping = data.split(":", 1)[1]
+
+        if shipping not in ("post", "tipax"):
+            return
+
+        begin_name(user, chat, shipping)
+
+    elif data == "cart_clear":
+        db.clear_cart(user)
+        send(chat, "سبد خرید حذف شد.", main_menu())
+
+    elif data.startswith("approve:"):
+        if user != config.ADMIN_ID:
+            send(chat, "شما اجازه انجام این عملیات را ندارید.")
+            return
+
+        try:
+            order_id = int(data.split(":")[1])
+        except ValueError:
+            return
+
+        if db.approve_order(order_id):
+            order = db.get_order(order_id)
+
+            send(chat, f"سفارش #{order_id} تأیید شد.")
+
+            send(
+                order["user_id"],
+                f"✅ سفارش شماره #{order_id} توسط مدیر تأیید شد.\n"
+                "برای هماهنگی ارسال منتظر اطلاع‌رسانی فروشگاه باشید."
+            )
+        else:
+            send(chat, "این سفارش قبلاً بررسی شده یا معتبر نیست.")
+
+    elif data.startswith("reject:"):
+        if user != config.ADMIN_ID:
+            send(chat, "شما اجازه انجام این عملیات را ندارید.")
+            return
+
+        try:
+            order_id = int(data.split(":")[1])
+        except ValueError:
+            return
+
+        order = db.get_order(order_id)
+
+        if not order:
+            send(chat, "سفارش پیدا نشد.")
+            return
+
+        if db.reject_order(order_id):
+            send(chat, f"سفارش #{order_id} رد شد و موجودی آزاد شد.")
+
+            send(
+                order["user_id"],
+                f"❌ سفارش شماره #{order_id} تأیید نشد.\n"
+                "برای پیگیری با فروشگاه تماس بگیرید."
+            )
+        else:
+            send(chat, "این سفارش قبلاً بررسی شده است.")
+
+
+def handle_update(update):
+    update_id = update.get("update_id")
+
+    if update_id is not None:
+        if not db.mark_update_processed(update_id):
+            return
+
+    if "message" in update:
+        process_message(update["message"])
+
+    elif "callback_query" in update:
+        process_callback(update["callback_query"])
+
+
+def main():
+    db.init_db()
+
+    offset = None
+
+    logging.info("ربات فروشگاه آماده اجراست.")
+
+    try:
+        while True:
+            try:
+                updates = api.updates(
+                    offset,
+                    config.POLLING_TIMEOUT
+                ) or []
+
+                for update in updates:
+                    offset = update.get("update_id", 0) + 1
+                    handle_update(update)
+
+            except KeyboardInterrupt:
+                break
+
+            except Exception:
+                logging.exception("خطا در اجرای ربات")
+                time.sleep(3)
+
+    finally:
+        api.close()
+
+
+if __name__ == "__main__":
+    main()
+
+========== db.py ==========
+
+import sqlite3
+from pathlib import Path
+from contextlib import contextmanager
+
+DB = Path(__file__).parent / "data" / "store.db"
+DB.parent.mkdir(parents=True, exist_ok=True)
+
+
+@contextmanager
+def connect():
+    con = sqlite3.connect(DB, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def add_column(con, table, column, definition):
+    columns = [
+        row["name"]
+        for row in con.execute(f"PRAGMA table_info({table})")
+    ]
+    if column not in columns:
+        con.execute(
+            f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        )
+
+
+def init_db():
+    with connect() as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS customers(
+            user_id INTEGER PRIMARY KEY,
+            first_name TEXT DEFAULT '',
+            phone TEXT DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS products(
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            active INTEGER DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS variants(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER REFERENCES products(id),
+            title TEXT NOT NULL,
+            price INTEGER NOT NULL,
+            stock INTEGER DEFAULT 0,
+            active INTEGER DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS carts(
+            user_id INTEGER,
+            variant_id INTEGER,
+            quantity INTEGER NOT NULL,
+            UNIQUE(user_id, variant_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS orders(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            total INTEGER,
+            status TEXT DEFAULT 'pending'
+        );
+
+        CREATE TABLE IF NOT EXISTS order_items(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER REFERENCES orders(id),
+            product_title TEXT NOT NULL,
+            variant_title TEXT NOT NULL,
+            unit_price INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            variant_id INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS user_state(
+            user_id INTEGER PRIMARY KEY,
+            state TEXT NOT NULL,
+            payload TEXT DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS processed_updates(
+            update_id INTEGER PRIMARY KEY
+        );
+        """)
+
+        for col, definition in [
+            ("receiver_name", "TEXT DEFAULT ''"),
+            ("phone", "TEXT DEFAULT ''"),
+            ("postal_code", "TEXT DEFAULT ''"),
+            ("address", "TEXT DEFAULT ''"),
+            ("shipping_method", "TEXT DEFAULT ''"),
+            ("receipt_file_id", "TEXT DEFAULT ''"),
+            ("created_at", "TEXT DEFAULT ''"),
+        ]:
+            add_column(con, "orders", col, definition)
+
+        add_column(con, "variants", "active", "INTEGER DEFAULT 1")
+        add_column(con, "order_items", "variant_id", "INTEGER")
+
+
+def add_product(pid, title, price, stock, variant):
+    if price < 0 or stock < 0:
+        raise ValueError("قیمت و موجودی نمی‌توانند منفی باشند.")
+
+    with connect() as con:
+        con.execute("""
+            INSERT INTO products(id,title)
+            VALUES(?,?)
+            ON CONFLICT(id) DO UPDATE SET title=excluded.title
+        """, (pid, title))
+
+        con.execute("""
+            INSERT INTO variants(product_id,title,price,stock)
+            VALUES(?,?,?,?)
+        """, (pid, variant, price, stock))
+
+
+def get_product(pid):
+    with connect() as con:
+        product = con.execute("""
+            SELECT * FROM products
+            WHERE id=? AND active=1
+        """, (pid,)).fetchone()
+
+        if not product:
+            return None, []
+
+        variants = con.execute("""
+            SELECT * FROM variants
+            WHERE product_id=? AND active=1
+            ORDER BY id
+        """, (pid,)).fetchall()
+
+        return product, variants
+
+
+def add_cart(user_id, variant_id, quantity):
+    with connect() as con:
+        variant = con.execute("""
+            SELECT stock FROM variants
+            WHERE id=? AND active=1
+        """, (variant_id,)).fetchone()
+
+        if not variant or quantity < 1 or quantity > 18:
+            return False
+
+        old = con.execute("""
+            SELECT quantity FROM carts
+            WHERE user_id=? AND variant_id=?
+        """, (user_id, variant_id)).fetchone()
+
+        new_quantity = quantity + (
+            old["quantity"] if old else 0
+        )
+
+        if new_quantity > variant["stock"]:
+            return False
+
+        con.execute("""
+            INSERT INTO carts(user_id,variant_id,quantity)
+            VALUES(?,?,?)
+            ON CONFLICT(user_id,variant_id)
+            DO UPDATE SET quantity=excluded.quantity
+        """, (user_id, variant_id, new_quantity))
+
+        return True
+
+
+def cart(user_id):
+    with connect() as con:
+        return con.execute("""
+            SELECT
+                v.id AS variant_id,
+                p.title,
+                v.title AS variant,
+                v.price,
+                c.quantity,
+                v.price*c.quantity AS total
+            FROM carts c
+            JOIN variants v ON v.id=c.variant_id
+            JOIN products p ON p.id=v.product_id
+            WHERE c.user_id=?
+        """, (user_id,)).fetchall()
+
+
+def clear_cart(user_id):
+    with connect() as con:
+        con.execute(
+            "DELETE FROM carts WHERE user_id=?",
+            (user_id,)
+        )
+
+
+def set_state(user_id, state, payload=""):
+    with connect() as con:
+        con.execute("""
+            INSERT INTO user_state(user_id,state,payload)
+            VALUES(?,?,?)
+            ON CONFLICT(user_id)
+            DO UPDATE SET state=excluded.state,
+                          payload=excluded.payload
+        """, (user_id, state, payload))
+
+
+def get_state(user_id):
+    with connect() as con:
+        row = con.execute("""
+            SELECT state,payload FROM user_state
+            WHERE user_id=?
+        """, (user_id,)).fetchone()
+
+        return row
+
+
+def clear_state(user_id):
+    with connect() as con:
+        con.execute(
+            "DELETE FROM user_state WHERE user_id=?",
+            (user_id,)
+        )
+
+
+def create_order(user_id, info):
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+
+        items = con.execute("""
+            SELECT
+                c.variant_id,
+                c.quantity,
+                p.title AS product_title,
+                v.title AS variant_title,
+                v.price,
+                v.stock
+            FROM carts c
+            JOIN variants v ON v.id=c.variant_id
+            JOIN products p ON p.id=v.product_id
+            WHERE c.user_id=?
+        """, (user_id,)).fetchall()
+
+        if not items:
+            return None
+
+        for item in items:
+            if item["quantity"] > item["stock"]:
+                return None
+
+        total = sum(
+            item["price"] * item["quantity"]
+            for item in items
+        )
+
+        cur = con.execute("""
+            INSERT INTO orders(
+                user_id,total,status,receiver_name,
+                phone,postal_code,address,shipping_method
+            )
+            VALUES(?,?, 'awaiting_receipt',?,?,?,?,?)
+        """, (
+            user_id,
+            total,
+            info["name"],
+            info["phone"],
+            info["postal_code"],
+            info["address"],
+            info["shipping"]
+        ))
+
+        order_id = cur.lastrowid
+
+        for item in items:
+            con.execute("""
+                INSERT INTO order_items(
+                    order_id,product_title,variant_title,
+                    unit_price,quantity,variant_id
+                )
+                VALUES(?,?,?,?,?,?)
+            """, (
+                order_id,
+                item["product_title"],
+                item["variant_title"],
+                item["price"],
+                item["quantity"],
+                item["variant_id"]
+            ))
+
+            con.execute("""
+                UPDATE variants
+                SET stock=stock-?
+                WHERE id=?
+            """, (item["quantity"], item["variant_id"]))
+
+        con.execute(
+            "DELETE FROM carts WHERE user_id=?",
+            (user_id,)
+        )
+
+        return order_id, total
+
+
+def get_order(order_id):
+    with connect() as con:
+        return con.execute(
+            "SELECT * FROM orders WHERE id=?",
+            (order_id,)
+        ).fetchone()
+
+
+def get_order_items(order_id):
+    with connect() as con:
+        return con.execute("""
+            SELECT * FROM order_items
+            WHERE order_id=?
+        """, (order_id,)).fetchall()
+
+
+def submit_receipt(order_id, file_id):
+    with connect() as con:
+        cur = con.execute("""
+            UPDATE orders
+            SET receipt_file_id=?, status='under_review'
+            WHERE id=? AND status='awaiting_receipt'
+        """, (file_id, order_id))
+
+        return cur.rowcount == 1
+
+
+def approve_order(order_id):
+    with connect() as con:
+        cur = con.execute("""
+            UPDATE orders
+            SET status='approved'
+            WHERE id=? AND status='under_review'
+        """, (order_id,))
+        return cur.rowcount == 1
+
+
+def reject_order(order_id):
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+
+        order = con.execute("""
+            SELECT * FROM orders
+            WHERE id=? AND status='under_review'
+        """, (order_id,)).fetchone()
+
+        if not order:
+            return False
+
+        items = con.execute("""
+            SELECT variant_id,quantity
+            FROM order_items WHERE order_id=?
+        """, (order_id,)).fetchall()
+
+        for item in items:
+            if item["variant_id"]:
+                con.execute("""
+                    UPDATE variants
+                    SET stock=stock+?
+                    WHERE id=?
+                """, (item["quantity"], item["variant_id"]))
+
+        con.execute("""
+            UPDATE orders SET status='rejected'
+            WHERE id=?
+        """, (order_id,))
+
+        return True
+
+
+def mark_update_processed(update_id):
+    with connect() as con:
+        cur = con.execute("""
+            INSERT OR IGNORE INTO processed_updates(update_id)
+            VALUES(?)
+        """, (update_id,))
+        return cur.rowcount == 1
+
+
+def get_user_orders(user_id):
+    with connect() as con:
+        return con.execute("""
+            SELECT id,total,status,created_at
+            FROM orders
+            WHERE user_id=?
+            ORDER BY id DESC LIMIT 20
+        """, (user_id,)).fetchall()
+
+========== config.py ==========
+
+
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BOT_TOKEN = os.getenv("BALE_BOT_TOKEN", "").strip()
+
+try:
+    ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+except (TypeError, ValueError):
+    ADMIN_ID = 0
+
+STORE_TITLE = os.getenv(
+    "STORE_TITLE",
+    "فروشگاه گام استایل"
+).strip()
+
+POLLING_TIMEOUT = int(
+    os.getenv("POLLING_TIMEOUT", "30")
+)
+
+PAYMENT_INFO = os.getenv(
+    "PAYMENT_INFO",
+    "برای دریافت اطلاعات پرداخت با مدیر فروشگاه هماهنگ کنید."
+).strip()
+
+# هش PIN مدیریت، نه خود PIN
+ADMIN_PASSWORD_HASH = os.getenv(
+    "ADMIN_PASSWORD_HASH",
+    ""
+).strip()
+
+if not BOT_TOKEN:
+    raise RuntimeError(
+        "توکن ربات در فایل .env تنظیم نشده است."
+    )
+
+if ADMIN_ID <= 0:
+    raise RuntimeError(
+        "شناسه عددی مدیر در فایل .env معتبر نیست."
+    )
+
+if POLLING_TIMEOUT < 1 or POLLING_TIMEOUT > 50:
+    raise RuntimeError(
+        "مقدار POLLING_TIMEOUT باید بین 1 تا 50 باشد."
+    )
+
+
+========== bale_api.py ==========
+
+import httpx
+
+
+class BaleAPI:
+    def __init__(self, token):
+        self.base = f"https://tapi.bale.ai/bot{token}"
+        self.client = httpx.Client(timeout=45)
+
+    def call(self, method, data=None):
+        try:
+            response = self.client.post(
+                f"{self.base}/{method}",
+                json=data or {}
+            )
+
+            response.raise_for_status()
+            result = response.json()
+
+            if not result.get("ok"):
+                raise RuntimeError(
+                    f"Bale API error in {method}: "
+                    f"{result.get('description', 'Unknown error')}"
+                )
+
+            return result.get("result")
+
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(
+                f"Bale API HTTP error: "
+                f"{exc.response.status_code} in {method}"
+            ) from None
+
+        except httpx.RequestError:
+            raise RuntimeError(
+                f"Network error while calling {method}"
+            ) from None
+
+    def updates(self, offset=None, timeout=30):
+        data = {
+            "timeout": timeout,
+            "limit": 100
+        }
+
+        if offset is not None:
+            data["offset"] = offset
+
+        return self.call("getUpdates", data)
+
+    def send(self, chat_id, text, keyboard=None):
+        data = {
+            "chat_id": chat_id,
+            "text": text
+        }
+
+        if keyboard:
+            data["reply_markup"] = keyboard
+
+        return self.call("sendMessage", data)
+
+    def send_photo(self, chat_id, photo, caption=""):
+        data = {
+            "chat_id": chat_id,
+            "photo": photo
+        }
+
+        if caption:
+            data["caption"] = caption
+
+        return self.call("sendPhoto", data)
+
+    def answer(self, callback_id, text=""):
+        data = {
+            "callback_query_id": callback_id
+        }
+
+        if text:
+            data["text"] = text
+
+        return self.call("answerCallbackQuery", data)
+
+    def close(self):
+        self.client.close()
+
+========== keyboards.py ==========
+
+def inline(rows):
+    return {"inline_keyboard": rows}
+
+
+def main_menu():
+    return {
+        "keyboard": [
+            [{"text": "🛍 محصولات"}, {"text": "🧺 سبد خرید"}],
+            [{"text": "🔎 جستجو"}, {"text": "👤 پروفایل"}],
+            [{"text": "💳 کیف پول"}, {"text": "⭐ علاقه‌مندی‌ها"}],
+            [{"text": "📦 سفارش‌های من"}]
+        ],
+        "resize_keyboard": True
+    }
+
+
+def shipping_menu():
+    return inline([
+        [{"text": "پست", "callback_data": "shipping:post"}],
+        [{"text": "تیپاکس", "callback_data": "shipping:tipax"}]
+    ])
+
+
+def admin_order_menu(order_id):
+    return inline([
+        [
+            {
+                "text": "تأیید سفارش",
+                "callback_data": f"approve:{order_id}"
+            },
+            {
+                "text": "رد سفارش",
+                "callback_data": f"reject:{order_id}"
+            }
+        ]
+    ])
+
+
+========== run.bat ==========
+
+@echo off
+chcp 65001 > nul
+py -3 -m venv .venv
+call .venv\Scripts\activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+if not exist .env copy .env.example .env
+python app.py
+pause
