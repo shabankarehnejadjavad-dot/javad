@@ -1674,10 +1674,18 @@ def get_order_items(order_id):
     with connect() as con:
 
         rows = con.execute("""
-            SELECT *
-            FROM order_items
-            WHERE order_id = ?
-            ORDER BY id
+            SELECT
+                oi.*,
+                p.category AS product_category,
+                p.attributes AS product_attributes,
+                v.attributes AS variant_attributes
+            FROM order_items oi
+            LEFT JOIN products p
+                ON p.id = oi.product_id
+            LEFT JOIN variants v
+                ON v.id = oi.variant_id
+            WHERE oi.order_id = ?
+            ORDER BY oi.id
         """, (
             int(order_id),
         )).fetchall()
@@ -1686,7 +1694,6 @@ def get_order_items(order_id):
             dict(row)
             for row in rows
         ]
-
 
 def submit_receipt(
     order_id,
