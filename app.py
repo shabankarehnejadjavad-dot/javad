@@ -442,18 +442,20 @@ def show_product_intake_preview(user, chat, payload):
     )
 
     keyboard = inline([
-    [{
-        "text": "✅ تأیید و ثبت محصول",
-        "callback_data": "product_intake_confirm",
-        "style": "success"
-    }],
-    [{
-        "text": "❌ لغو ثبت",
-        "callback_data": "product_intake_cancel",
-        "style": "danger"
-    }],
-])
+        [{
+            "text": "✅ تأیید و ثبت محصول",
+            "callback_data": "product_intake_confirm",
+            "style": "success"
+        }],
+        [{
+            "text": "❌ لغو ثبت",
+            "callback_data": "product_intake_cancel",
+            "style": "danger"
+        }],
+    ])
 
+    set_admin_state(user, "admin_product_intake_preview", payload)
+    send(chat, preview, keyboard)
 def finish_product_intake_images(user, chat, payload):
     if not payload.get("images"):
         send(chat, "هنوز تصویری دریافت نشده است.")
