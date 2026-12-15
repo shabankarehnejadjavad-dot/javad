@@ -1599,7 +1599,110 @@ def process_photo(user, chat, message):
         log.exception("Order items lookup failed: order_id=%s", order_id)
         order_items = []
 
-    item_lines = []
+    item_sections = []
+    for index, item in enumerate(order_items, 1):
+        title = str(item.get("product_title") or "محصول").strip()
+        variant = str(item.get("variant_title") or "").strip()
+        quantity = max(1, safe_int(item.get("quantity"), 1))
+        unit_price = safe_int(item.get("unit_price"))
+        line_total = safe_int(item.get("line_total"))
+
+        product_attributes = pretty_attributes(
+            item.get("product_attributes")
+        )
+        variant_attributes = pretty_attributes(
+            item.get("variant_attributes")
+        )
+
+        section = [
+            f"{index}. {title}",
+            f"تنوع انتخاب‌شده: {variant or '-'}",
+            f"تعداد: {quantity}",
+            f"قیمت واحد: {money(unit_price)}",
+            f"جمع این کالا: {money(line_total)}",
+        ]
+
+        if product_attributes:
+            section.append("مشخصات کالا:\n" + product_attributes)
+
+        if variant_attributes:
+            section.append("مشخصات تنوع:\n" + variant_attributes)
+
+        item_sections.append("\n".join(section))
+
+    if item_sections:
+        items_text = "\n\n".join(item_sections)
+    else:
+        items_text = "اطلاعات اقلام این سفارش در دیتابیس پیدا نشد."
+        log.error("No order_items found for order_id=%s", order_id)
+
+    shipping_methods = {
+        "post": "پست پیشتاز",
+        "tipax": "تیپاکس",
+    }
+    shipping_title = shipping_methods.get(
+        str(order.get("shipping_method") or ""),
+        order.get("shipping_method") or "-"
+    )
+
+    admin_details = (
+        f"🧾 رسید پرداخت جدید\n"
+        f"شماره سفارش: {order_id}\n"
+        f"شناسه مشتری: {user}\n"
+        f"وضعیت پرداخت: در انتظار تأیید مدیر\n\n"
+        f"🛍 اقلام سفارش:\n{items_text}\n\n"
+        f"💰 مبلغ کالاها: {money(order.get('total'))}\n"
+        f"🚚 روش ارسال: {shipping_title}\n"
+        f"هزینه ارسال: {money(order.get('shipping_cost'))}\n"
+        f"مبلغ نهایی: {money(order.get('final_total') or order.get('total'))}\n\n"
+        f"👤 اطلاعات مشتری:\n"
+        f"گیرنده: {order.get('recipient_name') or '-'}\n"
+        f"تلفن: {order.get('phone') or '-'}\n"
+        f"کد پستی: {order.get('postal_code') or '-'}\n"
+        f"نشانی: {order.get('address') or '-'}"
+    )
+
+    # متن سفارش مستقل از عکس ارسال می‌شود تا کپشن باعث حذف مشخصات نشود.
+    remaining_text = admin_details
+    first_message = True
+    while remaining_text:
+        if len(remaining_text) <= 3500:
+            chunk = remaining_text
+            remaining_text = ""
+        else:
+            split_at = remaining_text.rfind("\n", 0, 3500)
+            if split_at < 1500:
+                split_at = 3500
+            chunk = remaining_text[:split_at]
+            remaining_text = remaining_text[split_at:].lstrip("\n")
+
+        try:
+            send(
+                config.ADMIN_ID,
+                chunk,
+                admin_order_menu(order_id) if first_message else None
+            )
+        except Exception:
+            log.exception(
+                "Receipt details notification failed: order_id=%s",
+                order_id
+            )
+            break
+
+        first_message = False
+
+    try:
+        api.send_photo(
+            config.ADMIN_ID,
+            file_id,
+            caption=f"تصویر رسید پرداخت سفارش #{order_id}"
+        )
+    except Exception:
+        log.exception(
+            "Receipt photo notification failed: order_id=%s",
+            order_id
+        )
+
     for item in order_items:
         title = str(item.get("product_title") or "محصول").strip()
         variant = str(item.get("variant_title") or "").strip()
