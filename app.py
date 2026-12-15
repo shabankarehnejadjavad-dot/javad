@@ -1704,40 +1704,6 @@ def process_photo(user, chat, message):
         )
 
     for item in order_items:
-        title = str(item.get("product_title") or "محصول").strip()
-        variant = str(item.get("variant_title") or "").strip()
-        quantity = safe_int(item.get("quantity"), 1)
-        item_label = f"• {title}"
-        if variant:
-            item_label += f" | {variant}"
-        item_label += f" × {quantity}"
-        item_lines.append(item_label)
-
-    items_text = "\n".join(item_lines) or "اطلاعات کالا در دسترس نیست"
-
-    receipt_caption = (
-        f"🧾 رسید پرداخت سفارش #{order_id}\n"
-        f"👤 مشتری: {order.get('recipient_name') or '-'}\n"
-        f"🆔 شناسه مشتری: {user}\n"
-        f"🛍 اقلام سفارش:\n{items_text}\n"
-        f"💰 مبلغ پرداختی: {money(order.get('final_total') or order.get('total'))}\n"
-        f"⏳ وضعیت: در انتظار تأیید مدیر"
-    )
-
-    if len(receipt_caption) > 1000:
-        receipt_caption = receipt_caption[:997] + "..."
-
-    try:
-        api.send_photo(
-            config.ADMIN_ID,
-            file_id,
-            caption=receipt_caption,
-            keyboard=admin_order_menu(order_id)
-        )
-    except Exception:
-        log.exception("Receipt photo notification failed: order_id=%s", order_id)
-
-    for item in order_items:
         product_id = item.get("product_id")
         if not product_id:
             continue
