@@ -1695,6 +1695,7 @@ def get_order_items(order_id):
             for row in rows
         ]
 
+
 def submit_receipt(
     order_id,
     user_id,
