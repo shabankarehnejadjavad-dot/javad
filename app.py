@@ -1593,32 +1593,98 @@ def process_photo(user, chat, message):
         send(chat, "ثبت رسید انجام نشد.")
         return
 
-    details = (
-        f"🧾 رسید پرداخت جدید\n"
-        f"شماره سفارش: {order_id}\n"
-        f"شناسه مشتری: {user}\n"
-        f"مبلغ: {money(order.get('final_total') or order.get('total'))}\n"
-        f"گیرنده: {order.get('recipient_name') or '-'}\n"
-        f"تلفن: {order.get('phone') or '-'}\n"
-        f"کد پستی: {order.get('postal_code') or '-'}\n"
-        f"نشانی: {order.get('address') or '-'}"
+    try:
+        order_items = db.get_order_items(order_id)
+    except Exception:
+        log.exception("Order items lookup failed: order_id=%s", order_id)
+        order_items = []
+
+    item_lines = []
+    for item in order_items:
+        title = str(item.get("product_title") or "محصول").strip()
+        variant = str(item.get("variant_title") or "").strip()
+        quantity = safe_int(item.get("quantity"), 1)
+        item_label = f"• {title}"
+        if variant:
+            item_label += f" | {variant}"
+        item_label += f" × {quantity}"
+        item_lines.append(item_label)
+
+    items_text = "\n".join(item_lines) or "اطلاعات کالا در دسترس نیست"
+
+    receipt_caption = (
+        f"🧾 رسید پرداخت سفارش #{order_id}\n"
+        f"👤 مشتری: {order.get('recipient_name') or '-'}\n"
+        f"🆔 شناسه مشتری: {user}\n"
+        f"🛍 اقلام سفارش:\n{items_text}\n"
+        f"💰 مبلغ پرداختی: {money(order.get('final_total') or order.get('total'))}\n"
+        f"⏳ وضعیت: در انتظار تأیید مدیر"
     )
 
-    try:
-        send(
-            config.ADMIN_ID,
-            details,
-            admin_order_menu(order_id)
-        )
+    if len(receipt_caption) > 1000:
+        receipt_caption = receipt_caption[:997] + "..."
 
+    try:
         api.send_photo(
             config.ADMIN_ID,
             file_id,
-            "تصویر رسید پرداخت"
+            caption=receipt_caption,
+            keyboard=admin_order_menu(order_id)
         )
-
     except Exception:
-        log.exception("Receipt notification failed")
+        log.exception("Receipt photo notification failed: order_id=%s", order_id)
+
+    for item in order_items:
+        product_id = item.get("product_id")
+        if not product_id:
+            continue
+
+        try:
+            image_ids = db.get_product_images(product_id)
+            image_id = next(
+                (
+                    str(value).strip()
+                    for value in image_ids
+                    if str(value).strip()
+                ),
+                ""
+            )
+
+            if not image_id:
+                log.warning(
+                    "No product image for order_id=%s product_id=%s",
+                    order_id,
+                    product_id
+                )
+                continue
+
+            product_title = str(
+                item.get("product_title") or "محصول"
+            ).strip()
+            variant_title = str(
+                item.get("variant_title") or "-"
+            ).strip()
+            quantity = safe_int(item.get("quantity"), 1)
+
+            product_caption = (
+                f"🛍 محصول سفارش #{order_id}\n"
+                f"نام: {product_title}\n"
+                f"تنوع: {variant_title}\n"
+                f"تعداد: {quantity}"
+            )
+
+            api.send_photo(
+                config.ADMIN_ID,
+                image_id,
+                caption=product_caption
+            )
+
+        except Exception:
+            log.exception(
+                "Order product image notification failed: order_id=%s product_id=%s",
+                order_id,
+                product_id
+            )
 
     clear_state(user)
 
