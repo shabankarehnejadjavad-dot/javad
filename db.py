@@ -249,6 +249,15 @@ def init_db():
             created_at TEXT DEFAULT ''
         );
 
+        CREATE TABLE IF NOT EXISTS variant_bundle_components (
+            bundle_variant_id INTEGER NOT NULL,
+            component_variant_id INTEGER NOT NULL,
+            quantity INTEGER NOT NULL DEFAULT 1 CHECK(quantity > 0),
+            PRIMARY KEY (bundle_variant_id, component_variant_id),
+            FOREIGN KEY (bundle_variant_id) REFERENCES variants(id) ON DELETE CASCADE,
+            FOREIGN KEY (component_variant_id) REFERENCES variants(id) ON DELETE RESTRICT
+        );
+
         CREATE TABLE IF NOT EXISTS carts (
             user_id INTEGER NOT NULL,
             variant_id INTEGER NOT NULL,
@@ -829,69 +838,160 @@ def update_product(product_id, **fields):
 # ثبت محصول از کپشن و چند تصویر
 # =========================================================
 
+def _bundle_components(con, bundle_variant_id):
+    return con.execute(
+        """
+        SELECT component_variant_id, quantity
+        FROM variant_bundle_components
+        WHERE bundle_variant_id = ?
+        ORDER BY component_variant_id
+        """,
+        (int(bundle_variant_id),)
+    ).fetchall()
+
+
+def _effective_variant_stock(con, variant_id, stored_stock=None):
+    components = _bundle_components(con, variant_id)
+    if not components:
+        if stored_stock is not None:
+            return max(0, int(stored_stock or 0))
+        row = con.execute(
+            "SELECT stock FROM variants WHERE id = ?",
+            (int(variant_id),)
+        ).fetchone()
+        return max(0, int(row["stock"] or 0)) if row else 0
+
+    available = []
+    for component in components:
+        row = con.execute(
+            "SELECT stock, active FROM variants WHERE id = ?",
+            (int(component["component_variant_id"]),)
+        ).fetchone()
+        required = int(component["quantity"])
+        if not row or not row["active"] or required < 1:
+            return 0
+        available.append(max(0, int(row["stock"] or 0)) // required)
+
+    return min(available) if available else 0
+
+
+def _change_variant_stock(con, variant_id, delta):
+    """Change stock atomically; bundle variants consume/restore their components."""
+    variant_id = int(variant_id)
+    delta = int(delta)
+    if delta == 0:
+        return True
+
+    components = _bundle_components(con, variant_id)
+    if components:
+        changes = [
+            (int(item["component_variant_id"]), abs(delta) * int(item["quantity"]))
+            for item in components
+        ]
+    else:
+        changes = [(variant_id, abs(delta))]
+
+    # Validate every component before changing any stock.
+    for component_id, amount in changes:
+        row = con.execute(
+            "SELECT stock FROM variants WHERE id = ?",
+            (component_id,)
+        ).fetchone()
+        if not row:
+            return False
+        if delta < 0 and int(row["stock"] or 0) < amount:
+            return False
+
+    for component_id, amount in changes:
+        if delta < 0:
+            cursor = con.execute(
+                "UPDATE variants SET stock = stock - ? WHERE id = ? AND stock >= ?",
+                (amount, component_id, amount)
+            )
+        else:
+            cursor = con.execute(
+                "UPDATE variants SET stock = stock + ? WHERE id = ?",
+                (amount, component_id)
+            )
+        if cursor.rowcount != 1:
+            raise RuntimeError("تغییر موجودی یکی از اجزای محصول ناموفق بود.")
+
+    return True
+
+
+
+
 def create_product_from_intake(
     title, description, original_caption, category,
-    attributes, variant_title, price, stock, image_file_ids
+    attributes, variant_title, price, stock, image_file_ids,
+    bundle_components=None
 ):
     title = str(title or "").strip()
     description = str(description or "")
     original_caption = str(original_caption or "")
     category = str(category or "other").strip()
     variant_title = str(variant_title or "پیش‌فرض").strip()
-    price = int(price)
-    stock = int(stock)
+    price, stock = int(price), int(stock)
     attributes = normalize_attributes(attributes)
-    image_file_ids = [
-        str(item).strip() for item in (image_file_ids or [])
-        if str(item).strip()
-    ]
-
-    if not title or not variant_title:
-        raise ValueError("عنوان محصول و تنوع الزامی است.")
-    if price <= 0 or stock < 0:
-        raise ValueError("قیمت یا موجودی نامعتبر است.")
-    if not image_file_ids:
-        raise ValueError("حداقل یک تصویر لازم است.")
-
+    image_file_ids = [str(x).strip() for x in (image_file_ids or []) if str(x).strip()]
+    components = bundle_components or []
+    if not title or not variant_title or price <= 0 or stock < 0 or not image_file_ids:
+        raise ValueError("اطلاعات محصول نامعتبر است.")
+    if components:
+        if len(components) < 2:
+            raise ValueError("ست باید حداقل دو جزء داشته باشد.")
+        seen_titles = set()
+        for c in components:
+            if not isinstance(c, dict):
+                raise ValueError("ساختار یکی از اجزای ست نامعتبر است.")
+            c["title"] = str(c.get("title") or "").strip()
+            c["price"] = int(c.get("price") or 0)
+            c["stock"] = int(c.get("stock", -1))
+            normalized_title = " ".join(c["title"].casefold().split())
+            if not normalized_title:
+                raise ValueError("نام اجزای ست نمی‌تواند خالی باشد.")
+            if normalized_title in seen_titles:
+                raise ValueError("نام اجزای ست تکراری است؛ نام هر جزء را متفاوت وارد کنید.")
+            seen_titles.add(normalized_title)
+            if c["price"] <= 0 or c["stock"] < 0:
+                raise ValueError("اطلاعات یکی از اجزای ست نامعتبر است.")
     timestamp = now()
     with connect() as con:
-        product_id = insert_dynamic(
-            con, "products",
-            {
-                "title": title,
-                "description": description,
-                "original_caption": original_caption,
-                "image_file_id": image_file_ids[0],
-                "category": category,
-                "attributes": json_dumps(attributes),
-                "active": 1,
-                "created_at": timestamp,
-                "updated_at": timestamp,
-            }
-        )
-        insert_dynamic(
-            con, "variants",
-            {
-                "product_id": product_id,
-                "title": variant_title,
-                "price": price,
-                "stock": stock,
-                "attributes": json_dumps({}),
-                "active": 1,
-                "created_at": timestamp,
-            }
-        )
+        product_id = insert_dynamic(con, "products", {
+            "title": title, "description": description,
+            "original_caption": original_caption,
+            "image_file_id": image_file_ids[0], "category": category,
+            "attributes": json_dumps(attributes), "active": 1,
+            "created_at": timestamp, "updated_at": timestamp,
+        })
+        if components:
+            ids = []
+            for c in components:
+                ids.append(insert_dynamic(con, "variants", {
+                    "product_id": product_id, "title": "فقط " + c["title"],
+                    "price": c["price"], "stock": c["stock"],
+                    "attributes": json_dumps({}), "active": 1, "created_at": timestamp,
+                }))
+            bundle_id = insert_dynamic(con, "variants", {
+                "product_id": product_id, "title": "خرید کل ست",
+                "price": price, "stock": 0, "attributes": json_dumps({}),
+                "active": 1, "created_at": timestamp,
+            })
+            for cid in ids:
+                con.execute("INSERT INTO variant_bundle_components(bundle_variant_id, component_variant_id, quantity) VALUES (?, ?, 1)", (bundle_id, cid))
+        else:
+            insert_dynamic(con, "variants", {
+                "product_id": product_id, "title": variant_title,
+                "price": price, "stock": stock,
+                "attributes": json_dumps({}), "active": 1, "created_at": timestamp,
+            })
         for position, file_id in enumerate(image_file_ids):
-            insert_dynamic(
-                con, "product_images",
-                {
-                    "product_id": product_id,
-                    "file_id": file_id,
-                    "position": position,
-                    "created_at": timestamp,
-                }
-            )
+            insert_dynamic(con, "product_images", {
+                "product_id": product_id, "file_id": file_id,
+                "position": position, "created_at": timestamp,
+            })
     return product_id
+
 
 
 def get_product_images(product_id):
@@ -986,59 +1086,31 @@ def toggle_product(product_id):
 # =========================================================
 
 def get_variants(product_id, active_only=True):
-
     with connect() as con:
-
-        sql = """
-            SELECT *
-            FROM variants
-            WHERE product_id = ?
-        """
-
+        sql = "SELECT * FROM variants WHERE product_id = ?"
         if active_only:
             sql += " AND active = 1"
-
         sql += " ORDER BY id"
-
-        rows = con.execute(
-            sql,
-            (int(product_id),)
-        ).fetchall()
-
+        rows = con.execute(sql, (int(product_id),)).fetchall()
         result = []
-
         for row in rows:
-
             item = dict(row)
-
-            item["attributes"] = normalize_attributes(
-                item.get("attributes")
-            )
-
+            item["attributes"] = normalize_attributes(item.get("attributes"))
+            item["stock"] = _effective_variant_stock(con, item["id"], item.get("stock"))
             result.append(item)
-
         return result
 
 
 def get_variant(variant_id):
-
     with connect() as con:
-
-        row = con.execute(
-            "SELECT * FROM variants WHERE id = ?",
-            (int(variant_id),)
-        ).fetchone()
-
+        row = con.execute("SELECT * FROM variants WHERE id = ?", (int(variant_id),)).fetchone()
         if not row:
             return None
-
         item = dict(row)
-
-        item["attributes"] = normalize_attributes(
-            item.get("attributes")
-        )
-
+        item["attributes"] = normalize_attributes(item.get("attributes"))
+        item["stock"] = _effective_variant_stock(con, item["id"], item.get("stock"))
         return item
+
 
 
 def update_variant(variant_id, **fields):
@@ -1080,6 +1152,14 @@ def update_variant(variant_id, **fields):
                 )
 
     with connect() as con:
+
+        if "stock" in data:
+            is_bundle = con.execute(
+                "SELECT 1 FROM variant_bundle_components WHERE bundle_variant_id = ? LIMIT 1",
+                (int(variant_id),)
+            ).fetchone()
+            if is_bundle:
+                raise ValueError("موجودی کل ست از موجودی اجزای آن محاسبه می‌شود؛ موجودی اجزا را جداگانه تغییر دهید.")
 
         available = columns(
             con,
@@ -1270,9 +1350,8 @@ def add_cart(user_id, variant_id, quantity=1):
             else 0
         )
 
-        if new_quantity > int(
-            variant["stock"]
-        ):
+        available_stock = _effective_variant_stock(con, variant_id, variant["stock"])
+        if new_quantity > available_stock:
             raise ValueError(
                 "موجودی کافی نیست."
             )
@@ -1354,6 +1433,7 @@ def cart(user_id):
                 )
             )
 
+            item["stock"] = _effective_variant_stock(con, item["variant_id"], item.get("stock"))
             result.append(item)
 
         return result
@@ -1503,6 +1583,36 @@ def create_order(user_id, order_info):
                 "سبد خرید خالی است."
             )
 
+        # Aggregate physical stock demand across standalone and bundle rows.
+        required_stock = {}
+        for item in items:
+            quantity = int(item["quantity"])
+            if quantity < 1:
+                raise ValueError("تعداد یکی از محصولات نامعتبر است.")
+            components = _bundle_components(con, int(item["variant_id"]))
+            if components:
+                for component in components:
+                    component_id = int(component["component_variant_id"])
+                    required_stock[component_id] = (
+                        required_stock.get(component_id, 0)
+                        + quantity * int(component["quantity"])
+                    )
+            else:
+                variant_id = int(item["variant_id"])
+                required_stock[variant_id] = (
+                    required_stock.get(variant_id, 0) + quantity
+                )
+
+        for component_id, required in required_stock.items():
+            stock_row = con.execute(
+                "SELECT stock FROM variants WHERE id = ?",
+                (component_id,)
+            ).fetchone()
+            if not stock_row or int(stock_row["stock"] or 0) < required:
+                raise ValueError(
+                    "موجودی ترکیبی سبد کافی نیست؛ تعداد محصولات را بررسی کنید."
+                )
+
         total = 0
 
         for item in items:
@@ -1517,8 +1627,7 @@ def create_order(user_id, order_info):
 
             if (
                 int(item["quantity"]) < 1
-                or int(item["stock"])
-                < int(item["quantity"])
+                or _effective_variant_stock(con, item["variant_id"], item["stock"]) < int(item["quantity"])
             ):
                 raise ValueError(
                     "موجودی یکی از محصولات کافی نیست."
@@ -1613,18 +1722,7 @@ def create_order(user_id, order_info):
                 unit_price * quantity
             )
 
-            cursor = con.execute("""
-                UPDATE variants
-                SET stock = stock - ?
-                WHERE id = ?
-                  AND stock >= ?
-            """, (
-                quantity,
-                variant_id,
-                quantity
-            ))
-
-            if cursor.rowcount != 1:
+            if not _change_variant_stock(con, variant_id, -quantity):
                 raise ValueError(
                     "موجودی محصول تغییر کرده است. دوباره تلاش کنید."
                 )
@@ -1877,14 +1975,8 @@ def reject_order(order_id):
 
             if item["variant_id"] is not None:
 
-                con.execute("""
-                    UPDATE variants
-                    SET stock = stock + ?
-                    WHERE id = ?
-                """, (
-                    int(item["quantity"]),
-                    int(item["variant_id"])
-                ))
+                if not _change_variant_stock(con, int(item["variant_id"]), int(item["quantity"])):
+                    raise RuntimeError("بازگرداندن موجودی سفارش ناموفق بود.")
 
         cursor = con.execute("""
             UPDATE orders
