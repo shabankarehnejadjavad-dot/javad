@@ -3205,6 +3205,10 @@ def process_message(message):
 
     if admin_required(user):
 
+        if text == "🤖 تنظیمات هویت ربات":
+            send(chat, "🤖 تنظیمات هویت ربات گام استایل:", bot_identity_menu())
+            return
+
         # ابزارهای هویت بازو، فقط برای مدیر اصلی با نشست معتبر
         if text == "/botinfo":
             try:
