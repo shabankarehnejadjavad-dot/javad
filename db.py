@@ -840,7 +840,12 @@ def update_product(product_id, **fields):
 
 def _bundle_components(con, bundle_variant_id):
     return con.execute(
-        "SELECT component_variant_id, quantity FROM variant_bundle_components WHERE bundle_variant_id = ? ORDER BY component_variant_id",
+        """
+        SELECT component_variant_id, quantity
+        FROM variant_bundle_components
+        WHERE bundle_variant_id = ?
+        ORDER BY component_variant_id
+        """,
         (int(bundle_variant_id),)
     ).fetchall()
 
@@ -850,36 +855,70 @@ def _effective_variant_stock(con, variant_id, stored_stock=None):
     if not components:
         if stored_stock is not None:
             return max(0, int(stored_stock or 0))
-        row = con.execute("SELECT stock FROM variants WHERE id = ?", (int(variant_id),)).fetchone()
+        row = con.execute(
+            "SELECT stock FROM variants WHERE id = ?",
+            (int(variant_id),)
+        ).fetchone()
         return max(0, int(row["stock"] or 0)) if row else 0
+
     available = []
     for component in components:
-        row = con.execute("SELECT stock FROM variants WHERE id = ?", (int(component["component_variant_id"]),)).fetchone()
-        if not row:
+        row = con.execute(
+            "SELECT stock, active FROM variants WHERE id = ?",
+            (int(component["component_variant_id"]),)
+        ).fetchone()
+        required = int(component["quantity"])
+        if not row or not row["active"] or required < 1:
             return 0
-        available.append(max(0, int(row["stock"] or 0)) // int(component["quantity"]))
+        available.append(max(0, int(row["stock"] or 0)) // required)
+
     return min(available) if available else 0
 
 
 def _change_variant_stock(con, variant_id, delta):
+    """Change stock atomically; bundle variants consume/restore their components."""
+    variant_id = int(variant_id)
+    delta = int(delta)
+    if delta == 0:
+        return True
+
     components = _bundle_components(con, variant_id)
     if components:
-        for component in components:
-            cid = int(component["component_variant_id"])
-            amount = abs(int(delta)) * int(component["quantity"])
-            if delta < 0:
-                cur = con.execute("UPDATE variants SET stock = stock - ? WHERE id = ? AND stock >= ?", (amount, cid, amount))
-                if cur.rowcount != 1:
-                    return False
-            else:
-                con.execute("UPDATE variants SET stock = stock + ? WHERE id = ?", (amount, cid))
-        return True
-    if delta < 0:
-        amount = abs(int(delta))
-        cur = con.execute("UPDATE variants SET stock = stock - ? WHERE id = ? AND stock >= ?", (amount, int(variant_id), amount))
-        return cur.rowcount == 1
-    con.execute("UPDATE variants SET stock = stock + ? WHERE id = ?", (int(delta), int(variant_id)))
+        changes = [
+            (int(item["component_variant_id"]), abs(delta) * int(item["quantity"]))
+            for item in components
+        ]
+    else:
+        changes = [(variant_id, abs(delta))]
+
+    # Validate every component before changing any stock.
+    for component_id, amount in changes:
+        row = con.execute(
+            "SELECT stock FROM variants WHERE id = ?",
+            (component_id,)
+        ).fetchone()
+        if not row:
+            return False
+        if delta < 0 and int(row["stock"] or 0) < amount:
+            return False
+
+    for component_id, amount in changes:
+        if delta < 0:
+            cursor = con.execute(
+                "UPDATE variants SET stock = stock - ? WHERE id = ? AND stock >= ?",
+                (amount, component_id, amount)
+            )
+        else:
+            cursor = con.execute(
+                "UPDATE variants SET stock = stock + ? WHERE id = ?",
+                (amount, component_id)
+            )
+        if cursor.rowcount != 1:
+            raise RuntimeError("تغییر موجودی یکی از اجزای محصول ناموفق بود.")
+
     return True
+
+
 
 
 def create_product_from_intake(
@@ -901,11 +940,20 @@ def create_product_from_intake(
     if components:
         if len(components) < 2:
             raise ValueError("ست باید حداقل دو جزء داشته باشد.")
+        seen_titles = set()
         for c in components:
+            if not isinstance(c, dict):
+                raise ValueError("ساختار یکی از اجزای ست نامعتبر است.")
             c["title"] = str(c.get("title") or "").strip()
             c["price"] = int(c.get("price") or 0)
             c["stock"] = int(c.get("stock", -1))
-            if not c["title"] or c["price"] <= 0 or c["stock"] < 0:
+            normalized_title = " ".join(c["title"].casefold().split())
+            if not normalized_title:
+                raise ValueError("نام اجزای ست نمی‌تواند خالی باشد.")
+            if normalized_title in seen_titles:
+                raise ValueError("نام اجزای ست تکراری است؛ نام هر جزء را متفاوت وارد کنید.")
+            seen_titles.add(normalized_title)
+            if c["price"] <= 0 or c["stock"] < 0:
                 raise ValueError("اطلاعات یکی از اجزای ست نامعتبر است.")
     timestamp = now()
     with connect() as con:
@@ -1534,6 +1582,36 @@ def create_order(user_id, order_info):
             raise ValueError(
                 "سبد خرید خالی است."
             )
+
+        # Aggregate physical stock demand across standalone and bundle rows.
+        required_stock = {}
+        for item in items:
+            quantity = int(item["quantity"])
+            if quantity < 1:
+                raise ValueError("تعداد یکی از محصولات نامعتبر است.")
+            components = _bundle_components(con, int(item["variant_id"]))
+            if components:
+                for component in components:
+                    component_id = int(component["component_variant_id"])
+                    required_stock[component_id] = (
+                        required_stock.get(component_id, 0)
+                        + quantity * int(component["quantity"])
+                    )
+            else:
+                variant_id = int(item["variant_id"])
+                required_stock[variant_id] = (
+                    required_stock.get(variant_id, 0) + quantity
+                )
+
+        for component_id, required in required_stock.items():
+            stock_row = con.execute(
+                "SELECT stock FROM variants WHERE id = ?",
+                (component_id,)
+            ).fetchone()
+            if not stock_row or int(stock_row["stock"] or 0) < required:
+                raise ValueError(
+                    "موجودی ترکیبی سبد کافی نیست؛ تعداد محصولات را بررسی کنید."
+                )
 
         total = 0
 
