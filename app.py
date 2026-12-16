@@ -318,6 +318,7 @@ def parse_attributes_text(text):
 def parse_caption_product(caption):
     raw = str(caption or "")
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
+
     title = ""
     for line in lines:
         normalized = normalize_digits(line)
@@ -325,12 +326,13 @@ def parse_caption_product(caption):
             continue
         if ("ID" in line.upper() or "کد" in line or "شناسه" in line) and re.search(r"\d", normalized):
             continue
-        if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", line) or line.startswith(("#", "＃")):
+        if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", normalized) or line.startswith(("#", "＃")):
             continue
         title = line[:120]
         break
     if not title:
         title = "محصول جدید"
+
     lower = raw.lower()
     category = "other"
     if any(w in lower for w in ("ساعت", "موتور", "کرنومتر", "قطر صفحه", "ضدآب", "ضد آب")):
@@ -339,6 +341,7 @@ def parse_caption_product(caption):
         category = "shoes"
     elif any(w in lower for w in ("تیشرت", "تی‌شرت", "پیراهن", "شلوار", "هودی", "مانتو", "لباس", "پوشاک")):
         category = "clothing"
+
     def amount_of(value):
         normalized = normalize_digits(value)
         match = re.search(r"([0-9][0-9,٬.]*)", normalized)
@@ -346,24 +349,50 @@ def parse_caption_product(caption):
             return None
         digits = re.sub(r"[^0-9]", "", match.group(1))
         return int(digits) if digits and int(digits) > 0 else None
-    components, total_price = [], None
-    ignored = {"برند", "مدل", "رنگ", "سایز", "جنس", "جنس بند", "جنس قاب", "نوع موتور", "قطر صفحه", "مناسب برای", "ضدآب", "ضد آب", "قیمت"}
+
+    components = []
+    total_price = None
+    ignored = {
+        "برند", "مدل", "رنگ", "سایز", "جنس", "جنس بند",
+        "جنس قاب", "نوع موتور", "قطر صفحه", "مناسب برای",
+        "ضدآب", "ضد آب", "قیمت"
+    }
+    seen_component_names = set()
+    parse_error = None
+
     for line in lines:
         normalized = normalize_digits(line)
         parts = re.split(r"[:：=]", normalized, maxsplit=1)
         if len(parts) != 2:
             continue
+
         key, value = parts[0].strip(), parts[1].strip()
         amount = amount_of(value)
         if not amount:
             continue
-        compact = key.replace(" ", "")
-        if "قیمتکل" in compact or "کلست" in compact or "قیمتنهایی" in compact:
+
+        compact_key = re.sub(r"\s+", "", key)
+        if any(token in compact_key for token in ("قیمتکل", "کلست", "قیمتنهایی")):
             total_price = amount
-        elif key not in ignored and ("تومان" in value or "تومن" in value):
-            components.append({"title": key[:60], "price": amount})
+            continue
+
+        if key in ignored or not ("تومان" in value or "تومن" in value):
+            continue
+
+        normalized_name = " ".join(key.casefold().split())
+        if normalized_name in seen_component_names:
+            parse_error = (
+                f"نام جزء «{key}» در کپشن تکرار شده است. "
+                "نام هر جزء را یکتا کنید و دوباره پایان تصاویر را بزنید."
+            )
+            continue
+
+        seen_component_names.add(normalized_name)
+        components.append({"title": key[:60], "price": amount})
+
     if len(components) < 2:
         components = []
+
     price = total_price
     if not components and price is None:
         for line in lines:
@@ -371,7 +400,14 @@ def parse_caption_product(caption):
                 price = amount_of(line)
                 if price:
                     break
-    labels = {"برند": "brand", "مدل": "model", "رنگ": "color", "سایز": "size", "جنس": "material", "جنس بند": "strap_material", "جنس قاب": "case_material", "نوع موتور": "movement", "قطر صفحه": "dial_diameter", "مناسب برای": "suitable_for", "ضدآب": "water_resistance", "ضد آب": "water_resistance"}
+
+    labels = {
+        "برند": "brand", "مدل": "model", "رنگ": "color",
+        "سایز": "size", "جنس": "material", "جنس بند": "strap_material",
+        "جنس قاب": "case_material", "نوع موتور": "movement",
+        "قطر صفحه": "dial_diameter", "مناسب برای": "suitable_for",
+        "ضدآب": "water_resistance", "ضد آب": "water_resistance"
+    }
     attributes = {}
     for line in lines:
         parts = re.split(r"[:：=]", line, maxsplit=1)
@@ -382,7 +418,16 @@ def parse_caption_product(caption):
             if key == label.replace(" ", "") and value:
                 attributes[field] = value
                 break
-    return {"title": title, "category": category, "price": price, "components": components, "attributes": attributes}
+
+    return {
+        "title": title,
+        "category": category,
+        "price": price,
+        "components": components,
+        "attributes": attributes,
+        "error": parse_error
+    }
+
 
 
 
@@ -450,6 +495,9 @@ def finish_product_intake_images(user, chat, payload):
         send(chat, "کپشن اصلی روی عکس اول پیدا نشد. عملیات را لغو و عکس اول را همراه کپشن دوباره ارسال کن.")
         return
     parsed = parse_caption_product(payload["caption"])
+    if parsed.get("error"):
+        send(chat, parsed["error"])
+        return
     payload["parsed"] = parsed
     components = parsed.get("components") or []
     if components:
