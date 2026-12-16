@@ -3139,6 +3139,64 @@ def process_message(message):
 
     if admin_required(user):
 
+        # ابزارهای هویت بازو، فقط برای مدیر اصلی با نشست معتبر
+        if text == "/botinfo":
+            try:
+                me = api.get_me() or {}
+                name = api.get_my_name() or {}
+                description = api.get_my_description() or {}
+                send(
+                    chat,
+                    "🤖 اطلاعات بازوی فروشگاه\n\n"
+                    f"شناسه: {me.get('id', '-')}\n"
+                    f"نام کاربری: @{me.get('username', '-')}\n"
+                    f"نام: {name.get('name', '-') if isinstance(name, dict) else name}\n"
+                    f"توضیحات: {description.get('description', '-') if isinstance(description, dict) else description}",
+                    admin_home()
+                )
+            except Exception:
+                log.exception("Bot profile lookup failed")
+                send(chat, "دریافت اطلاعات بازو ناموفق بود.")
+            return
+
+        if text.startswith("/botname "):
+            value = text.split(" ", 1)[1].strip()
+            if not value:
+                send(chat, "نام جدید را بعد از /botname وارد کن.")
+                return
+            try:
+                api.set_my_name(value)
+                db.admin_log(user, "bot_name_update", "نام بازو تغییر کرد")
+                send(chat, "✅ درخواست تغییر نام بازو ثبت شد.", admin_home())
+            except Exception:
+                log.exception("Bot name update failed")
+                send(chat, "تغییر نام بازو ناموفق بود.")
+            return
+
+        if text.startswith("/botdescription "):
+            value = text.split(" ", 1)[1].strip()
+            if not value:
+                send(chat, "توضیحات جدید را بعد از /botdescription وارد کن.")
+                return
+            try:
+                api.set_my_description(value)
+                db.admin_log(user, "bot_description_update", "توضیحات بازو تغییر کرد")
+                send(chat, "✅ درخواست تغییر توضیحات بازو ثبت شد.", admin_home())
+            except Exception:
+                log.exception("Bot description update failed")
+                send(chat, "تغییر توضیحات بازو ناموفق بود.")
+            return
+
+        if text == "/removebotphoto":
+            try:
+                api.remove_my_profile_photo()
+                db.admin_log(user, "bot_profile_photo_remove", "تصویر پروفایل بازو حذف شد")
+                send(chat, "✅ درخواست حذف تصویر پروفایل بازو ثبت شد.", admin_home())
+            except Exception:
+                log.exception("Bot profile photo removal failed")
+                send(chat, "حذف تصویر پروفایل بازو ناموفق بود.")
+            return
+
         if text == "📥 ثبت محصول با کپشن":
             begin_product_intake(user, chat)
             return
