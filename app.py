@@ -383,7 +383,7 @@ def parse_caption_product(caption):
         if normalized_name in seen_component_names:
             parse_error = (
                 f"نام جزء «{key}» در کپشن تکرار شده است. "
-                "نام هر جزء را یکتا کنید و دوباره پایان تصاویر را بزنید."
+                "ثبت را با /cancel لغو کن و محصول را با نام‌های متفاوت دوباره ثبت کن."
             )
             continue
 
