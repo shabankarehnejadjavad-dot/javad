@@ -1105,6 +1105,14 @@ def update_variant(variant_id, **fields):
 
     with connect() as con:
 
+        if "stock" in data:
+            is_bundle = con.execute(
+                "SELECT 1 FROM variant_bundle_components WHERE bundle_variant_id = ? LIMIT 1",
+                (int(variant_id),)
+            ).fetchone()
+            if is_bundle:
+                raise ValueError("موجودی کل ست از موجودی اجزای آن محاسبه می‌شود؛ موجودی اجزا را جداگانه تغییر دهید.")
+
         available = columns(
             con,
             "variants"
