@@ -85,6 +85,7 @@ def admin_home():
 
     if not has_button("📥 ثبت محصول با کپشن"):
         rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
+    rows.append([{"text": "🤖 تنظیمات هویت ربات"}])
     rows.append([{
         "text": (
             "🔴 خاموش کردن ربات"
@@ -93,6 +94,37 @@ def admin_home():
         )
     }])
     return keyboard
+
+
+def bot_identity_menu():
+    return inline([
+        [{"text": "📋 مشاهده اطلاعات ربات", "callback_data": "bot_identity_info"}],
+        [{"text": "✏️ تغییر نام ربات", "callback_data": "bot_identity_name"}],
+        [{"text": "📝 تغییر توضیحات ربات", "callback_data": "bot_identity_description"}],
+        [{"text": "🗑 حذف تصویر پروفایل", "callback_data": "bot_identity_remove_photo", "style": "danger"}],
+        [{"text": "🔙 بازگشت به پنل مدیریت", "callback_data": "admin_home"}],
+    ])
+
+
+def show_bot_identity(chat):
+    try:
+        me = api.get_me() or {}
+        name = api.get_my_name() or {}
+        description = api.get_my_description() or {}
+        name_value = name.get("name", "-") if isinstance(name, dict) else name
+        description_value = description.get("description", "-") if isinstance(description, dict) else description
+        send(
+            chat,
+            "🤖 اطلاعات هویت ربات گام استایل\n\n"
+            f"شناسه: {me.get('id', '-')}\n"
+            f"نام کاربری: @{me.get('username', '-')}\n"
+            f"نام نمایشی: {name_value or '-'}\n"
+            f"توضیحات: {description_value or '-'}",
+            bot_identity_menu()
+        )
+    except Exception:
+        log.exception("Bot identity lookup failed")
+        send(chat, "دریافت اطلاعات ربات ناموفق بود.", bot_identity_menu())
 
 
 # ==================================================
@@ -2221,6 +2253,40 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
     # ----------------------------------------------
+    # تنظیمات هویت ربات
+    # ----------------------------------------------
+
+    if state == "admin_bot_name_input":
+        value = text.strip()
+        if not value:
+            send(chat, "نام ربات نمی‌تواند خالی باشد. نام را دوباره بفرست:")
+            return True
+        try:
+            api.set_my_name(value)
+            db.admin_log(user, "bot_name_update", "نام ربات از پنل مدیریت تغییر کرد")
+            clear_state(user)
+            send(chat, "✅ نام ربات با موفقیت تغییر کرد.", bot_identity_menu())
+        except Exception:
+            log.exception("Bot name update failed")
+            send(chat, "❌ تغییر نام ربات انجام نشد. دوباره تلاش کن یا به پنل برگرد.", bot_identity_menu())
+        return True
+
+    if state == "admin_bot_description_input":
+        value = text.strip()
+        if not value:
+            send(chat, "توضیحات نمی‌تواند خالی باشد. متن را دوباره بفرست:")
+            return True
+        try:
+            api.set_my_description(value)
+            db.admin_log(user, "bot_description_update", "توضیحات ربات از پنل مدیریت تغییر کرد")
+            clear_state(user)
+            send(chat, "✅ توضیحات ربات با موفقیت تغییر کرد.", bot_identity_menu())
+        except Exception:
+            log.exception("Bot description update failed")
+            send(chat, "❌ تغییر توضیحات ربات انجام نشد. دوباره تلاش کن یا به پنل برگرد.", bot_identity_menu())
+        return True
+
+    # ----------------------------------------------
     # پاسخ پشتیبانی
     # ----------------------------------------------
 
@@ -3833,7 +3899,12 @@ def process_callback(callback):
         "confirm:",
         "approve:",
         "reject:",
-        "shipping_edit:"
+        "shipping_edit:",
+        "bot_identity_info",
+        "bot_identity_name",
+        "bot_identity_description",
+        "bot_identity_remove_photo",
+        "bot_identity_remove_photo_confirm"
     )
 
     if data.startswith(admin_prefixes):
@@ -3843,6 +3914,41 @@ def process_callback(callback):
                 "دسترسی مدیریت معتبر نیست."
             )
             return
+
+    if data == "bot_identity_info":
+        show_bot_identity(chat)
+        return
+
+    if data == "bot_identity_name":
+        set_admin_state(user, "admin_bot_name_input", {})
+        send(chat, "نام جدید ربات را ارسال کن:", bot_identity_menu())
+        return
+
+    if data == "bot_identity_description":
+        set_admin_state(user, "admin_bot_description_input", {})
+        send(chat, "توضیحات جدید ربات را ارسال کن:", bot_identity_menu())
+        return
+
+    if data == "bot_identity_remove_photo":
+        send(
+            chat,
+            "⚠️ آیا مطمئنی تصویر پروفایل ربات حذف شود؟",
+            inline([
+                [{"text": "بله، حذف تصویر", "callback_data": "bot_identity_remove_photo_confirm", "style": "danger"}],
+                [{"text": "انصراف", "callback_data": "bot_identity_info"}]
+            ])
+        )
+        return
+
+    if data == "bot_identity_remove_photo_confirm":
+        try:
+            api.remove_my_profile_photo()
+            db.admin_log(user, "bot_profile_photo_remove", "تصویر پروفایل ربات از پنل مدیریت حذف شد")
+            send(chat, "✅ درخواست حذف تصویر پروفایل اجرا شد.", bot_identity_menu())
+        except Exception:
+            log.exception("Bot profile photo removal failed")
+            send(chat, "❌ حذف تصویر پروفایل ناموفق بود.", bot_identity_menu())
+        return
 
     if data == "admin_home":
         send(
