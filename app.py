@@ -318,7 +318,6 @@ def parse_attributes_text(text):
 def parse_caption_product(caption):
     raw = str(caption or "")
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
-
     title = ""
     for line in lines:
         normalized = normalize_digits(line)
@@ -326,74 +325,65 @@ def parse_caption_product(caption):
             continue
         if ("ID" in line.upper() or "کد" in line or "شناسه" in line) and re.search(r"\d", normalized):
             continue
-        if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", line):
-            continue
-        if line.startswith(("#", "＃")):
+        if re.search(r"\d[\d,٬.]*\s*(تومان|تومن)", line) or line.startswith(("#", "＃")):
             continue
         title = line[:120]
         break
-
     if not title:
         title = "محصول جدید"
-
     lower = raw.lower()
     category = "other"
-    if any(word in lower for word in ("ساعت", "موتور", "کرنومتر", "قطر صفحه", "ضدآب", "ضد آب")):
+    if any(w in lower for w in ("ساعت", "موتور", "کرنومتر", "قطر صفحه", "ضدآب", "ضد آب")):
         category = "watch"
-    elif any(word in lower for word in ("کفش", "کتانی", "صندل", "بوت", "اسنیکر")):
+    elif any(w in lower for w in ("کفش", "کتانی", "صندل", "بوت", "اسنیکر")):
         category = "shoes"
-    elif any(word in lower for word in ("تیشرت", "تی‌شرت", "پیراهن", "شلوار", "هودی", "مانتو", "لباس", "پوشاک")):
+    elif any(w in lower for w in ("تیشرت", "تی‌شرت", "پیراهن", "شلوار", "هودی", "مانتو", "لباس", "پوشاک")):
         category = "clothing"
-
-    price = None
+    def amount_of(value):
+        normalized = normalize_digits(value)
+        match = re.search(r"([0-9][0-9,٬.]*)", normalized)
+        if not match:
+            return None
+        digits = re.sub(r"[^0-9]", "", match.group(1))
+        return int(digits) if digits and int(digits) > 0 else None
+    components, total_price = [], None
+    ignored = {"برند", "مدل", "رنگ", "سایز", "جنس", "جنس بند", "جنس قاب", "نوع موتور", "قطر صفحه", "مناسب برای", "ضدآب", "ضد آب", "قیمت"}
     for line in lines:
-        if not any(word in line for word in ("قیمت", "تومان", "تومن")):
+        normalized = normalize_digits(line)
+        parts = re.split(r"[:：=]", normalized, maxsplit=1)
+        if len(parts) != 2:
             continue
-        normalized_line = normalize_digits(line)
-        match = re.search(r"([0-9][0-9,٬.]*)", normalized_line)
-        if match:
-            digits = re.sub(r"[^0-9]", "", match.group(1))
-            if digits and int(digits) > 0:
-                price = int(digits)
-                break
-
-    labels = {
-        "برند": "brand",
-        "مدل": "model",
-        "رنگ": "color",
-        "سایز": "size",
-        "جنس": "material",
-        "جنس بند": "strap_material",
-        "جنس قاب": "case_material",
-        "نوع موتور": "movement",
-        "قطر صفحه": "dial_diameter",
-        "مناسب برای": "suitable_for",
-        "ضدآب": "water_resistance",
-        "ضد آب": "water_resistance",
-    }
+        key, value = parts[0].strip(), parts[1].strip()
+        amount = amount_of(value)
+        if not amount:
+            continue
+        compact = key.replace(" ", "")
+        if "قیمتکل" in compact or "کلست" in compact or "قیمتنهایی" in compact:
+            total_price = amount
+        elif key not in ignored and ("تومان" in value or "تومن" in value):
+            components.append({"title": key[:60], "price": amount})
+    if len(components) < 2:
+        components = []
+    price = total_price
+    if not components and price is None:
+        for line in lines:
+            if any(w in line for w in ("قیمت", "تومان", "تومن")):
+                price = amount_of(line)
+                if price:
+                    break
+    labels = {"برند": "brand", "مدل": "model", "رنگ": "color", "سایز": "size", "جنس": "material", "جنس بند": "strap_material", "جنس قاب": "case_material", "نوع موتور": "movement", "قطر صفحه": "dial_diameter", "مناسب برای": "suitable_for", "ضدآب": "water_resistance", "ضد آب": "water_resistance"}
     attributes = {}
     for line in lines:
-        if ":" in line:
-            key, value = line.split(":", 1)
-        elif "：" in line:
-            key, value = line.split("：", 1)
-        elif "=" in line:
-            key, value = line.split("=", 1)
-        else:
+        parts = re.split(r"[:：=]", line, maxsplit=1)
+        if len(parts) != 2:
             continue
-        key = key.strip().replace(" ", "")
-        value = value.strip()
+        key, value = parts[0].strip().replace(" ", ""), parts[1].strip()
         for label, field in labels.items():
             if key == label.replace(" ", "") and value:
                 attributes[field] = value
                 break
+    return {"title": title, "category": category, "price": price, "components": components, "attributes": attributes}
 
-    return {
-        "title": title,
-        "category": category,
-        "price": price,
-        "attributes": attributes,
-    }
 
 
 def begin_product_intake(user, chat):
@@ -422,60 +412,65 @@ def show_product_intake_preview(user, chat, payload):
     if not images or not payload.get("caption"):
         send(chat, "تصویر یا کپشن اصلی محصول ناقص است.")
         return
-
     parsed = payload.get("parsed") or {}
     price = safe_int(payload.get("price"))
-    category = parsed.get("category", "other")
-    category_label = CATEGORY_NAMES.get(category, "📦 سایر")
-    attributes = parsed.get("attributes") or {}
-
+    category_label = CATEGORY_NAMES.get(parsed.get("category", "other"), "📦 سایر")
+    components = payload.get("bundle_components") or []
+    if components:
+        lines = "\n".join(f"• {x['title']}: {money(x['price'])} | موجودی: {safe_int(x.get('stock'))}" for x in components)
+        price_line = f"قیمت کل ست: {money(price)}"
+        stock_line = "موجودی قابل فروش کل ست: " + str(min((safe_int(x.get("stock")) for x in components), default=0))
+        extra = f"\nاجزای ست:\n{lines}\n{stock_line}\n"
+    else:
+        price_line = f"قیمت: {money(price)}"
+        stock_line = f"موجودی اولیه: {safe_int(payload.get('stock'))}"
+        extra = ""
     preview = (
         "🔎 پیش‌نمایش محصول\n\n"
         f"عنوان استخراج‌شده: {parsed.get('title') or 'محصول جدید'}\n"
-        f"دسته‌بندی: {category_label}\n"
-        f"قیمت: {money(price)}\n"
-        f"موجودی اولیه: {safe_int(payload.get('stock'))}\n"
+        f"دسته‌بندی: {category_label}\n{price_line}\n{stock_line}\n"
         f"تعداد تصاویر: {len(images)}\n"
-        f"ویژگی‌های استخراج‌شده: {len(attributes)} مورد\n\n"
-        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\n"
-        f"{payload.get('caption')}"
+        f"ویژگی‌های استخراج‌شده: {len(parsed.get('attributes') or {})} مورد\n{extra}\n"
+        "کپشن اصلی که عیناً ذخیره و منتشر می‌شود:\n" + str(payload.get("caption"))
     )
-
     keyboard = inline([
-        [{
-            "text": "✅ تأیید و ثبت محصول",
-            "callback_data": "product_intake_confirm",
-            "style": "success"
-        }],
-        [{
-            "text": "❌ لغو ثبت",
-            "callback_data": "product_intake_cancel",
-            "style": "danger"
-        }],
+        [{"text": "✅ تأیید و ثبت محصول", "callback_data": "product_intake_confirm", "style": "success"}],
+        [{"text": "❌ لغو ثبت", "callback_data": "product_intake_cancel", "style": "danger"}],
     ])
-
     set_admin_state(user, "admin_product_intake_preview", payload)
     send(chat, preview, keyboard)
+
+
+
 def finish_product_intake_images(user, chat, payload):
     if not payload.get("images"):
         send(chat, "هنوز تصویری دریافت نشده است.")
         return
-
     if not payload.get("caption"):
         send(chat, "کپشن اصلی روی عکس اول پیدا نشد. عملیات را لغو و عکس اول را همراه کپشن دوباره ارسال کن.")
         return
-
     parsed = parse_caption_product(payload["caption"])
     payload["parsed"] = parsed
-
+    components = parsed.get("components") or []
+    if components:
+        payload["bundle_components"] = components
+        if not parsed.get("price"):
+            set_admin_state(user, "admin_product_intake_price", payload)
+            send(chat, "قیمت کل ست در کپشن مشخص نیست. قیمت کل ست را به تومان وارد کن:")
+            return
+        payload["price"] = parsed["price"]
+        payload["component_stock_index"] = 0
+        set_admin_state(user, "admin_product_intake_component_stock", payload)
+        send(chat, f"قیمت کل ست: {money(payload['price'])}\nموجودی اولیه «{components[0]['title']}» را وارد کن:")
+        return
     if not parsed.get("price"):
         set_admin_state(user, "admin_product_intake_price", payload)
         send(chat, "قیمت محصول در کپشن به‌طور مطمئن پیدا نشد. قیمت را به تومان وارد کن:")
         return
-
     payload["price"] = parsed["price"]
     set_admin_state(user, "admin_product_intake_stock", payload)
     send(chat, f"قیمت استخراج‌شده: {money(parsed['price'])}\nموجودی اولیه محصول را وارد کن:")
+
 
 
 def attrs_to_text(attributes):
@@ -2194,8 +2189,14 @@ def process_admin_state(user, chat, text, state, payload):
             send(chat, "قیمت معتبر نیست. مبلغ را فقط به تومان و به‌صورت عدد مثبت وارد کن.")
             return True
         payload["price"] = price
-        set_admin_state(user, "admin_product_intake_stock", payload)
-        send(chat, "موجودی اولیه محصول را وارد کن:")
+        components = payload.get("bundle_components") or []
+        if components:
+            payload["component_stock_index"] = 0
+            set_admin_state(user, "admin_product_intake_component_stock", payload)
+            send(chat, f"قیمت کل ست ثبت شد. موجودی اولیه «{components[0]['title']}» را وارد کن:")
+        else:
+            set_admin_state(user, "admin_product_intake_stock", payload)
+            send(chat, "موجودی اولیه محصول را وارد کن:")
         return True
 
     if state == "admin_product_intake_stock":
@@ -2206,6 +2207,29 @@ def process_admin_state(user, chat, text, state, payload):
         payload["stock"] = int(normalized)
         show_product_intake_preview(user, chat, payload)
         return True
+
+    if state == "admin_product_intake_component_stock":
+        normalized = normalize_digits(text).strip()
+        if not normalized.isascii() or not normalized.isdigit():
+            send(chat, "موجودی باید عدد صحیح و غیرمنفی باشد.")
+            return True
+        components = payload.get("bundle_components") or []
+        index = safe_int(payload.get("component_stock_index"), -1)
+        if index < 0 or index >= len(components):
+            clear_state(user)
+            send(chat, "مرحله ثبت اجزای ست نامعتبر شد. ثبت محصول را دوباره آغاز کن.")
+            return True
+        components[index]["stock"] = int(normalized)
+        index += 1
+        payload["component_stock_index"] = index
+        if index < len(components):
+            set_admin_state(user, "admin_product_intake_component_stock", payload)
+            send(chat, f"موجودی اولیه «{components[index]['title']}» را وارد کن:")
+        else:
+            show_product_intake_preview(user, chat, payload)
+        return True
+
+
 
     if state == "admin_product_intake_preview":
         send(chat, "برای ثبت یا لغو، از دکمه‌های پیش‌نمایش استفاده کن.")
@@ -3292,10 +3316,11 @@ def process_callback(callback):
                 original_caption=payload.get("caption") or "",
                 category=parsed.get("category") or "other",
                 attributes=parsed.get("attributes") or {},
-                variant_title="پیش‌فرض",
+                variant_title="کل ست" if payload.get("bundle_components") else "پیش‌فرض",
                 price=payload.get("price"),
                 stock=payload.get("stock", 0),
-                image_file_ids=payload.get("images") or []
+                image_file_ids=payload.get("images") or [],
+                bundle_components=payload.get("bundle_components") or None
             )
         except Exception:
             log.exception("Caption product intake save failed")
