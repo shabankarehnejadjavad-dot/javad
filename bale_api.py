@@ -92,5 +92,54 @@ class BaleAPI:
 
         return self.call("answerCallbackQuery", data)
 
+
+    # -------------------------------------------------
+    # Bot profile and identity (Bale Bot API)
+    # -------------------------------------------------
+
+    def get_me(self):
+        return self.call("getMe")
+
+    def get_my_name(self):
+        return self.call("getMyName")
+
+    def set_my_name(self, name):
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("Bot name cannot be empty")
+        return self.call("setMyName", {"name": name})
+
+    def get_my_description(self):
+        return self.call("getMyDescription")
+
+    def set_my_description(self, description):
+        description = str(description or "").strip()
+        if not description:
+            raise ValueError("Bot description cannot be empty")
+        return self.call(
+            "setMyDescription",
+            {"description": description}
+        )
+
+    def remove_my_profile_photo(self):
+        return self.call("removeMyProfilePhoto")
+
+    def send_sticker(self, chat_id, sticker, emoji=None, keyboard=None):
+        if not chat_id:
+            raise ValueError("chat_id is required")
+        sticker = str(sticker or "").strip()
+        if not sticker:
+            raise ValueError("sticker is required")
+
+        data = {
+            "chat_id": chat_id,
+            "sticker": sticker
+        }
+        if emoji:
+            data["emoji"] = str(emoji)
+        if keyboard:
+            data["reply_markup"] = keyboard
+        return self.call("sendSticker", data)
+
     def close(self):
         self.client.close()
