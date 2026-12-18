@@ -573,6 +573,9 @@ def send_campaign_studio_preview(user, chat, payload):
     saved_asset = db.get_campaign_studio_asset(payload.get("campaign_id"), item["variant_id"])
     if saved_asset and saved_asset.get("status") == "ready" and not payload.get("custom_image_file_id"):
         payload["custom_image_file_id"] = saved_asset.get("image_file_id") or ""
+    elif saved_asset and saved_asset.get("status") == "published":
+        payload["custom_image_file_id"] = ""
+    db.set_state(user, "admin_campaign_studio", payload)
     can_publish = bool(result.get("publishable") and item.get("code_publishable", True))
     lines = [
         f"🎯 {campaign.get('title') or 'جشنواره'}",
