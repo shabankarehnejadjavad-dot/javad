@@ -208,8 +208,8 @@ class DiscountDatabaseTests(unittest.TestCase):
         campaign = db.create_discount_campaign("کمپین خودکار دوم", allow_stacking=True)
         db.set_discount_campaign_status(campaign, "active")
         db.create_discount_rule(
-            campaign, "تخفیف خودکار", "percent", 500, "variant",
-            allow_stacking=True, targets=[("variant", self.variant_id)]
+            campaign, "تخفیف خودکار سبد", "percent", 500, "cart",
+            allow_stacking=True
         )
         order_id = self.create_order()
         order = db.get_order(order_id)
