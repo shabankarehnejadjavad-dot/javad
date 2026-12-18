@@ -2264,7 +2264,6 @@ def show_admin_variant(chat, variant_id):
                 "callback_data": f"variant_cost_price:{variant_id}"
             }],
             [{
-            [{
                 "text": "📦 تغییر موجودی",
                 "callback_data": f"variant_stock:{variant_id}"
             }],
