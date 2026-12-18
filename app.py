@@ -135,6 +135,127 @@ def show_bot_identity(chat):
 
 
 
+def discount_rule_type_keyboard():
+    return inline([
+        [{"text": "📊 درصدی", "callback_data": "discount_rule_type:percent"},
+         {"text": "💵 مبلغ ثابت", "callback_data": "discount_rule_type:fixed"}],
+        [{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}]
+    ])
+
+
+def discount_rule_scope_keyboard():
+    return inline([
+        [{"text": "🛒 کل سبد خرید", "callback_data": "discount_rule_scope:cart"},
+         {"text": "🚚 هزینه ارسال", "callback_data": "discount_rule_scope:shipping"}],
+        [{"text": "📦 محصول مشخص", "callback_data": "discount_rule_scope:product"}],
+        [{"text": "🧩 تنوع مشخص", "callback_data": "discount_rule_scope:variant"}],
+        [{"text": "🗂 دسته‌بندی", "callback_data": "discount_rule_scope:category"}],
+        [{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}]
+    ])
+
+
+def discount_target_picker(payload):
+    scope = payload.get("scope")
+    selected = set(str(x) for x in payload.get("target_ids", []))
+    rows = []
+    if scope == "category":
+        products = db.list_products(active_only=True)
+        categories = sorted({str(p.get("category") or "other") for p in products})
+        for category in categories:
+            label = CATEGORY_NAMES.get(category, category)
+            mark = "☑️ " if category in selected else "▫️ "
+            rows.append([{"text": mark + label, "callback_data": f"discount_target_toggle:category:{category}"}])
+    elif scope == "product":
+        for product in db.list_products(active_only=True):
+            pid = str(product["id"])
+            mark = "☑️ " if pid in selected else "▫️ "
+            title = str(product.get("title") or f"محصول {pid}")[:35]
+            rows.append([{"text": f"{mark}{title} · #{pid}", "callback_data": f"discount_target_toggle:product:{pid}"}])
+    elif scope == "variant":
+        product_id = safe_int(payload.get("target_product_id"))
+        product = db.get_product(product_id) if product_id else None
+        if not product:
+            for item in db.list_products(active_only=True):
+                rows.append([{"text": f"📦 {str(item.get('title') or 'محصول')[:40]} · #{item['id']}",
+                              "callback_data": f"discount_target_variant_product:{item['id']}"}])
+        else:
+            for variant in db.get_variants(product_id, active_only=True):
+                vid = str(variant["id"])
+                mark = "☑️ " if vid in selected else "▫️ "
+                title = str(variant.get("title") or f"تنوع {vid}")[:35]
+                rows.append([{"text": f"{mark}{title} · #{vid}",
+                              "callback_data": f"discount_target_toggle:variant:{vid}"}])
+            rows.append([{"text": "🔙 انتخاب محصول دیگر", "callback_data": "discount_target_variant_back"}])
+    rows.append([{"text": "✅ پایان انتخاب", "callback_data": "discount_targets_done", "style": "success"}])
+    rows.append([{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}])
+    return inline(rows)
+
+
+def discount_target_summary(payload):
+    scope = payload.get("scope")
+    ids = [str(x) for x in payload.get("target_ids", [])]
+    if not ids:
+        return "انتخاب نشده"
+    if scope == "category":
+        return "، ".join(CATEGORY_NAMES.get(x, x) for x in ids)
+    if scope == "product":
+        names = {str(p["id"]): p.get("title", "") for p in db.list_products(active_only=False)}
+        return "، ".join(f"{names.get(x, 'محصول')} (#{x})" for x in ids)
+    if scope == "variant":
+        names = {}
+        for product in db.list_products(active_only=False):
+            for variant in db.get_variants(product["id"], active_only=False):
+                names[str(variant["id"])] = variant.get("title", "")
+        return "، ".join(f"{names.get(x, 'تنوع')} (#{x})" for x in ids)
+    return "همه"
+
+
+def discount_rule_start_next(user, chat, payload):
+    if payload.get("scope") in ("product", "variant", "category"):
+        payload["target_ids"] = payload.get("target_ids") or []
+        payload.pop("target_product_id", None)
+        db.set_state(user, "admin_discount_rule_targets", payload)
+        send(chat, "موارد مشمول تخفیف را انتخاب کن. برای انتخاب چند مورد، چند دکمه را بزن و در پایان «پایان انتخاب» را انتخاب کن.",
+             discount_target_picker(payload))
+    else:
+        payload["target_ids"] = []
+        db.set_state(user, "admin_discount_rule_min_order", payload)
+        send(chat, "حداقل مبلغ سفارش برای فعال‌شدن تخفیف چقدر باشد؟\nمبلغ را به تومان وارد کن؛ ۰ یعنی بدون محدودیت.")
+
+
+def discount_rule_preview_text(payload):
+    kind = "درصدی" if payload.get("discount_type") == "percent" else "مبلغ ثابت"
+    amount = f"{float(payload['discount_value']) / 100:g}٪" if payload.get("discount_type") == "percent" else money(payload["discount_value"])
+    scopes = {"cart": "کل سبد خرید", "shipping": "هزینه ارسال", "product": "محصول مشخص", "variant": "تنوع مشخص", "category": "دسته‌بندی"}
+    return (
+        "پیش‌نمایش قانون تخفیف\n\n"
+        f"نوع: {kind}\nمقدار: {amount}\n"
+        f"محدوده: {scopes.get(payload.get('scope'), payload.get('scope'))}\n"
+        f"هدف‌ها: {discount_target_summary(payload)}\n"
+        f"حداقل مبلغ سفارش: {money(payload.get('min_order_amount', 0)) if payload.get('min_order_amount') else 'بدون محدودیت'}\n"
+        f"حداقل تعداد کالا: {payload.get('min_quantity', 0) or 'بدون محدودیت'}\n"
+        f"سقف تخفیف: {money(payload.get('max_discount', 0)) if payload.get('max_discount') else 'بدون سقف'}\n"
+        f"نیاز به کد: {'بله' if payload.get('requires_code') else 'خیر'}\n"
+        f"ترکیب با تخفیف دیگر: {'مجاز' if payload.get('allow_stacking') else 'غیرمجاز'}\n\n"
+        "قانون با این مشخصات ثبت شود؟"
+    )
+
+
+def finish_discount_campaign(user, chat, payload):
+    db.set_discount_campaign_status(
+        payload["campaign_id"],
+        "scheduled" if payload.get("scheduled") else "active"
+    )
+    db.admin_log(
+        user, "discount_campaign_create",
+        f"campaign_id={payload['campaign_id']};rule_id={payload['rule_id']}"
+    )
+    clear_state(user)
+    send(chat, "✅ کمپین و قانون تخفیف با موفقیت ثبت و فعال شدند.", admin_home())
+
+
+
+
 def show_discount_admin(chat):
     campaigns = db.list_discount_campaigns()
     labels = {"draft":"پیش‌نویس","scheduled":"زمان‌بندی‌شده","active":"فعال","paused":"متوقف","ended":"پایان‌یافته","archived":"بایگانی"}
@@ -2388,38 +2509,64 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
 
-    if state == "admin_product_profit_floor":
-        try:
-            parts=[x.strip() for x in text.split("|")]
-            if len(parts)!=2:
-                raise ValueError("قالب باید حداقل سود مبلغی|حاشیه سود درصد باشد.")
-            amount=int(normalize_digits(parts[0]))
-            margin_percent=float(normalize_digits(parts[1]))
-            if amount<0 or margin_percent<0 or margin_percent>=100:
-                raise ValueError("مقادیر خارج از محدوده‌اند.")
-            db.set_product_profit_floor(payload["product_id"],amount,int(round(margin_percent*100)))
-            db.admin_log(user,"product_profit_floor",f"product_id={payload['product_id']};min_profit_amount={amount};min_margin_bps={int(round(margin_percent*100))}")
-            clear_state(user)
-            send(chat,"کف سود اختصاصی محصول ذخیره شد.",admin_home())
-        except Exception as exc:
-            send(chat,f"تنظیم کف سود محصول ناموفق بود: {exc}")
+    if state == "admin_discount_profit_min_amount":
+        raw = normalize_digits(text).replace(",", "").strip()
+        if not raw.isdigit():
+            send(chat, "حداقل سود مبلغی باید عدد صحیح نامنفی و به تومان باشد.")
+            return True
+        payload["min_profit_amount"] = int(raw)
+        db.set_state(user, "admin_discount_profit_margin", payload)
+        send(chat, "حداقل حاشیه سود را به درصد وارد کن؛ مثلاً ۱۰ یعنی ۱۰٪. عددی از ۰ تا کمتر از ۱۰۰.")
         return True
 
-    if state == "admin_discount_profit_settings":
+    if state == "admin_discount_profit_margin":
         try:
-            parts=[x.strip() for x in text.split("|")]
-            if len(parts)!=2:
-                raise ValueError("قالب باید حداقل سود مبلغی|حاشیه سود درصد باشد.")
-            amount=int(normalize_digits(parts[0]))
-            margin_percent=float(normalize_digits(parts[1]))
-            if amount<0 or margin_percent<0 or margin_percent>=100:
-                raise ValueError("مقادیر خارج از محدوده‌اند.")
-            db.set_discount_settings(amount,int(round(margin_percent*100)))
-            db.admin_log(user,"discount_profit_settings",f"min_profit_amount={amount};min_margin_bps={int(round(margin_percent*100))}")
-            clear_state(user)
-            send(chat,"تنظیمات کف سود ذخیره شد.",admin_home())
+            margin = float(normalize_digits(text).replace(",", ".").strip())
+            if margin < 0 or margin >= 100:
+                raise ValueError("حاشیه سود باید از ۰ تا کمتر از ۱۰۰ درصد باشد.")
+            payload["min_margin_bps"] = int(round(margin * 100))
+            db.set_state(user, "admin_discount_profit_confirm", payload)
+            send(chat,
+                 f"پیش‌نمایش کف سود فروشگاه\n\nحداقل سود مبلغی: {money(payload['min_profit_amount'])}\n"
+                 f"حداقل حاشیه سود: {margin:g}٪\n\nذخیره شود؟",
+                 inline([[{"text": "✅ تأیید و ذخیره", "callback_data": "discount_profit_confirm", "style": "success"}],
+                         [{"text": "❌ لغو", "callback_data": "discount_profit_cancel", "style": "danger"}]]))
         except Exception as exc:
-            send(chat,f"تنظیمات ذخیره نشد: {exc}")
+            send(chat, f"{exc}\nدرصد را دوباره وارد کن.")
+        return True
+
+    if state == "admin_discount_profit_confirm":
+        send(chat, "برای ذخیره از دکمه تأیید استفاده کن.")
+        return True
+
+    if state == "admin_product_profit_min_amount":
+        raw = normalize_digits(text).replace(",", "").strip()
+        if not raw.isdigit():
+            send(chat, "حداقل سود مبلغی باید عدد صحیح نامنفی و به تومان باشد.")
+            return True
+        payload["min_profit_amount"] = int(raw)
+        db.set_state(user, "admin_product_profit_margin", payload)
+        send(chat, "حداقل حاشیه سود اختصاصی محصول را به درصد وارد کن؛ مثلاً ۱۰ یعنی ۱۰٪. عددی از ۰ تا کمتر از ۱۰۰.")
+        return True
+
+    if state == "admin_product_profit_margin":
+        try:
+            margin = float(normalize_digits(text).replace(",", ".").strip())
+            if margin < 0 or margin >= 100:
+                raise ValueError("حاشیه سود باید از ۰ تا کمتر از ۱۰۰ درصد باشد.")
+            payload["min_margin_bps"] = int(round(margin * 100))
+            db.set_state(user, "admin_product_profit_confirm", payload)
+            send(chat,
+                 f"پیش‌نمایش کف سود محصول\n\nحداقل سود مبلغی: {money(payload['min_profit_amount'])}\n"
+                 f"حداقل حاشیه سود: {margin:g}٪\n\nذخیره شود؟",
+                 inline([[{"text": "✅ تأیید و ذخیره", "callback_data": "product_profit_confirm", "style": "success"}],
+                         [{"text": "❌ لغو", "callback_data": "product_profit_cancel", "style": "danger"}]]))
+        except Exception as exc:
+            send(chat, f"{exc}\nدرصد را دوباره وارد کن.")
+        return True
+
+    if state == "admin_product_profit_confirm":
+        send(chat, "برای ذخیره از دکمه تأیید استفاده کن.")
         return True
 
     if state == "admin_cost_price_import":
@@ -2512,47 +2659,104 @@ def process_admin_state(user, chat, text, state, payload):
         send(chat, "برای ثبت کمپین از دکمه «تأیید و ادامه» استفاده کن یا /cancel را بفرست.")
         return True
 
-    if state == "admin_discount_rule_input":
-        parts=[x.strip() for x in text.split("|")]
-        if len(parts)<8:
-            send(chat,"قالب ناقص است؛ ۸ بخش اصلی را با | جدا کن.")
-            return True
+    if state == "admin_discount_rule_amount":
+        raw = normalize_digits(text).replace(",", ".").strip()
         try:
-            kind=parts[0]
-            value=int(normalize_digits(parts[1]))
-            scope=parts[2]
-            minimum,min_qty,cap=[int(normalize_digits(x or "0")) for x in parts[3:6]]
-            needs_code=bool(int(parts[6]))
-            stacking=bool(int(parts[7]))
-            targets=[]
-            if len(parts)>8 and parts[8]:
-                targets=[(scope,x.strip()) for x in parts[8].split(",") if x.strip()]
-            rule_id=db.create_discount_rule(payload["campaign_id"],payload["title"],kind,value,scope,minimum,min_qty,cap,needs_code,False,stacking,targets)
-            payload["rule_id"]=rule_id
-            if needs_code:
-                db.set_state(user,"admin_discount_code_input",payload)
-                send(chat,"کد را با قالب CODE|سقف کل استفاده|سقف هر مشتری بفرست. برای نامحدود 0 بگذار.")
+            if payload.get("discount_type") == "percent":
+                amount = float(raw)
+                if amount <= 0 or amount > 100:
+                    raise ValueError("درصد تخفیف باید بیشتر از صفر و حداکثر ۱۰۰ باشد.")
+                payload["discount_value"] = int(round(amount * 100))
             else:
-                db.set_discount_campaign_status(payload["campaign_id"],"scheduled" if payload.get("scheduled") else "active")
-                db.admin_log(user,"discount_campaign_create",f"campaign_id={payload['campaign_id']};rule_id={rule_id}")
-                clear_state(user)
-                send(chat,"کمپین و قانون ساخته و فعال شدند.",admin_home())
+                amount = parse_positive_int(raw)
+                if amount is None:
+                    raise ValueError("مبلغ تخفیف باید عددی مثبت و به تومان باشد.")
+                payload["discount_value"] = amount
+            db.set_state(user, "admin_discount_rule_scope", payload)
+            send(chat, "محدوده اعمال تخفیف را انتخاب کن:", discount_rule_scope_keyboard())
         except Exception as exc:
-            send(chat,f"ساخت قانون ناموفق بود: {exc}")
+            send(chat, f"{exc}\nمقدار تخفیف را دوباره وارد کن.")
         return True
 
-    if state == "admin_discount_code_input":
-        try:
-            parts=[x.strip() for x in text.split("|")]
-            if len(parts)!=3:
-                raise ValueError("قالب باید CODE|سقف کل|سقف هر مشتری باشد.")
-            db.create_discount_code(payload["campaign_id"],payload["rule_id"],parts[0],int(normalize_digits(parts[1])),int(normalize_digits(parts[2])))
-            db.set_discount_campaign_status(payload["campaign_id"],"scheduled" if payload.get("scheduled") else "active")
-            db.admin_log(user,"discount_campaign_create",f"campaign_id={payload['campaign_id']};rule_id={payload['rule_id']};code={parts[0]}")
-            clear_state(user)
-            send(chat,"کمپین، قانون و کد ساخته و فعال شدند.",admin_home())
-        except Exception as exc:
-            send(chat,f"ثبت کد ناموفق بود: {exc}")
+    if state == "admin_discount_rule_min_order":
+        raw = normalize_digits(text).replace(",", "").strip()
+        if not raw.isdigit():
+            send(chat, "حداقل مبلغ باید عدد صحیح نامنفی باشد؛ ۰ یعنی بدون محدودیت.")
+            return True
+        payload["min_order_amount"] = int(raw)
+        db.set_state(user, "admin_discount_rule_min_quantity", payload)
+        send(chat, "حداقل تعداد کالا در سفارش چقدر باشد؟\nعدد صحیح وارد کن؛ ۰ یعنی بدون محدودیت.")
+        return True
+
+    if state == "admin_discount_rule_min_quantity":
+        raw = normalize_digits(text).strip()
+        if not raw.isdigit():
+            send(chat, "حداقل تعداد باید عدد صحیح نامنفی باشد؛ ۰ یعنی بدون محدودیت.")
+            return True
+        payload["min_quantity"] = int(raw)
+        db.set_state(user, "admin_discount_rule_max_discount", payload)
+        send(chat, "سقف مبلغ تخفیف چقدر باشد؟\nمبلغ را به تومان وارد کن؛ ۰ یعنی بدون سقف.")
+        return True
+
+    if state == "admin_discount_rule_max_discount":
+        raw = normalize_digits(text).replace(",", "").strip()
+        if not raw.isdigit():
+            send(chat, "سقف تخفیف باید عدد صحیح نامنفی باشد؛ ۰ یعنی بدون سقف.")
+            return True
+        payload["max_discount"] = int(raw)
+        db.set_state(user, "admin_discount_rule_requires_code", payload)
+        send(chat, "آیا مشتری برای استفاده از این تخفیف باید کد وارد کند؟",
+             inline([[{"text": "بله، کد لازم است", "callback_data": "discount_rule_code:yes"},
+                      {"text": "خیر، خودکار اعمال شود", "callback_data": "discount_rule_code:no"}],
+                     [{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}]]))
+        return True
+
+    if state == "admin_discount_rule_targets":
+        send(chat, "موارد مشمول را با دکمه‌ها انتخاب کن و سپس «پایان انتخاب» را بزن.")
+        return True
+
+    if state == "admin_discount_rule_preview":
+        send(chat, "برای ثبت یا لغو قانون از دکمه‌های پیش‌نمایش استفاده کن.")
+        return True
+
+    if state == "admin_discount_code_value":
+        code = normalize_digits(text).strip().upper()
+        if not re.fullmatch(r"[A-Z0-9_]{3,32}", code):
+            send(chat, "کد باید ۳ تا ۳۲ نویسه انگلیسی، عدد یا زیرخط باشد. دوباره وارد کن.")
+            return True
+        payload["discount_code"] = code
+        db.set_state(user, "admin_discount_code_max_uses", payload)
+        send(chat, "سقف استفاده از این کد برای همه مشتریان چقدر باشد؟\n۰ یعنی نامحدود.")
+        return True
+
+    if state == "admin_discount_code_max_uses":
+        raw = normalize_digits(text).strip()
+        if not raw.isdigit():
+            send(chat, "فقط عدد صحیح نامنفی وارد کن؛ ۰ یعنی نامحدود.")
+            return True
+        payload["code_max_uses"] = int(raw)
+        db.set_state(user, "admin_discount_code_max_per_customer", payload)
+        send(chat, "هر مشتری حداکثر چند بار بتواند از این کد استفاده کند؟\n۰ یعنی نامحدود.")
+        return True
+
+    if state == "admin_discount_code_max_per_customer":
+        raw = normalize_digits(text).strip()
+        if not raw.isdigit():
+            send(chat, "فقط عدد صحیح نامنفی وارد کن؛ ۰ یعنی نامحدود.")
+            return True
+        payload["code_max_uses_per_customer"] = int(raw)
+        db.set_state(user, "admin_discount_code_preview", payload)
+        send(chat,
+             f"پیش‌نمایش کد تخفیف\n\nکد: {payload['discount_code']}\n"
+             f"سقف کل استفاده: {payload['code_max_uses'] or 'نامحدود'}\n"
+             f"سقف هر مشتری: {payload['code_max_uses_per_customer'] or 'نامحدود'}\n\n"
+             "کد با این مشخصات ثبت شود؟",
+             inline([[{"text": "✅ تأیید و ثبت کد", "callback_data": "discount_code_confirm", "style": "success"}],
+                     [{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}]]))
+        return True
+
+    if state == "admin_discount_code_preview":
+        send(chat, "برای ثبت کد از دکمه «تأیید و ثبت کد» استفاده کن.")
         return True
 
     # ----------------------------------------------
@@ -3456,7 +3660,10 @@ def process_message(message):
     # ----------------------------------------------
 
     if text == "/cancel":
-        state, _ = state_payload(user)
+        state, cancel_payload = state_payload(user)
+
+        if state and state.startswith("admin_discount_") and cancel_payload.get("campaign_id"):
+            db.set_discount_campaign_status(cancel_payload["campaign_id"], "archived")
 
         if state == "receipt":
             send(
@@ -3578,8 +3785,11 @@ def process_message(message):
 
         if text == "⚙️ تنظیمات کف سود":
             settings = db.get_discount_settings()
-            set_admin_state(user, "admin_discount_profit_settings", {})
-            send(chat, f"تنظیمات فعلی:\nحداقل سود مبلغی: {money(settings['min_profit_amount'])}\nحداقل حاشیه سود: {settings['min_margin_bps'] / 100:.2f}%\n\nمقدار جدید را با قالب حداقل_سود_تومان|حاشیه_سود_درصد بفرست. نمونه: 100000|10")
+            set_admin_state(user, "admin_discount_profit_min_amount", {})
+            send(chat,
+                 f"تنظیمات فعلی کف سود فروشگاه\nحداقل سود مبلغی: {money(settings['min_profit_amount'])}\n"
+                 f"حداقل حاشیه سود: {settings['min_margin_bps'] / 100:.2f}٪\n\n"
+                 "حداقل سود مبلغی جدید را به تومان وارد کن. ۰ یعنی بدون حداقل سود مبلغی.")
             return
 
         if text == "📊 ورود قیمت خرید از اکسل":
@@ -3845,6 +4055,266 @@ def process_callback(callback):
     # عمومی
     # ----------------------------------------------
 
+    # انتخاب‌های مرحله‌ای قانون تخفیف
+    if data.startswith("discount_rule_type:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_type":
+            send(chat, "این مرحله منقضی شده است.")
+            return
+        kind = data.split(":", 1)[1]
+        if kind not in ("percent", "fixed"):
+            send(chat, "نوع تخفیف نامعتبر است.")
+            return
+        payload["discount_type"] = kind
+        db.set_state(user, "admin_discount_rule_amount", payload)
+        send(chat, "مقدار تخفیف را وارد کن:\nبرای تخفیف درصدی، درصد معمولی بنویس؛ مثلاً ۱۵ برای ۱۵٪.\nبرای مبلغ ثابت، مبلغ را به تومان وارد کن.")
+        return
+
+    if data.startswith("discount_rule_scope:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_scope":
+            send(chat, "این مرحله منقضی شده است.")
+            return
+        scope = data.split(":", 1)[1]
+        if scope not in ("cart", "shipping", "product", "variant", "category"):
+            send(chat, "محدوده تخفیف نامعتبر است.")
+            return
+        payload["scope"] = scope
+        discount_rule_start_next(user, chat, payload)
+        return
+
+    if data.startswith("discount_target_variant_product:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_targets" or payload.get("scope") != "variant":
+            send(chat, "مرحله انتخاب تنوع منقضی شده است.")
+            return
+        product_id = safe_int(data.split(":", 1)[1])
+        product = db.get_product(product_id)
+        if not product:
+            send(chat, "محصول پیدا نشد.")
+            return
+        payload["target_product_id"] = product_id
+        db.set_state(user, "admin_discount_rule_targets", payload)
+        send(chat, f"تنوع‌های محصول «{product.get('title', '')}» را انتخاب کن:",
+             discount_target_picker(payload))
+        return
+
+    if data == "discount_target_variant_back":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_targets":
+            send(chat, "مرحله انتخاب منقضی شده است.")
+            return
+        payload.pop("target_product_id", None)
+        db.set_state(user, "admin_discount_rule_targets", payload)
+        send(chat, "محصول موردنظر را برای انتخاب تنوع مشخص کن:", discount_target_picker(payload))
+        return
+
+    if data.startswith("discount_target_toggle:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_targets":
+            send(chat, "مرحله انتخاب هدف‌ها منقضی شده است.")
+            return
+        try:
+            _, target_type, target_id = data.split(":", 2)
+            if target_type != payload.get("scope"):
+                raise ValueError("نوع هدف با محدوده تخفیف هماهنگ نیست.")
+            target_id = str(target_id)
+            selected = [str(x) for x in payload.get("target_ids", [])]
+            if target_id in selected:
+                selected.remove(target_id)
+            else:
+                selected.append(target_id)
+            payload["target_ids"] = selected
+            db.set_state(user, "admin_discount_rule_targets", payload)
+            send(chat, f"موارد انتخاب‌شده: {len(selected)}\nبرای ادامه، «پایان انتخاب» را بزن.",
+                 discount_target_picker(payload))
+        except Exception:
+            send(chat, "انتخاب هدف نامعتبر است.")
+        return
+
+    if data == "discount_targets_done":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_targets":
+            send(chat, "مرحله انتخاب هدف‌ها منقضی شده است.")
+            return
+        if not payload.get("target_ids"):
+            send(chat, "حداقل یک مورد را انتخاب کن یا ساخت قانون را لغو کن.")
+            return
+        db.set_state(user, "admin_discount_rule_min_order", payload)
+        send(chat, "حداقل مبلغ سفارش برای فعال‌شدن تخفیف چقدر باشد؟\nمبلغ را به تومان وارد کن؛ ۰ یعنی بدون محدودیت.")
+        return
+
+    if data.startswith("discount_rule_code:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_requires_code":
+            send(chat, "این مرحله منقضی شده است.")
+            return
+        answer = data.split(":", 1)[1]
+        if answer not in ("yes", "no"):
+            send(chat, "انتخاب نامعتبر است.")
+            return
+        payload["requires_code"] = answer == "yes"
+        db.set_state(user, "admin_discount_rule_stacking", payload)
+        send(chat, "آیا این تخفیف می‌تواند با تخفیف‌های دیگر ترکیب شود؟",
+             inline([[{"text": "بله، ترکیب مجاز باشد", "callback_data": "discount_rule_stacking:yes"},
+                      {"text": "خیر، به‌تنهایی اعمال شود", "callback_data": "discount_rule_stacking:no"}],
+                     [{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}]]))
+        return
+
+    if data.startswith("discount_rule_stacking:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_stacking":
+            send(chat, "این مرحله منقضی شده است.")
+            return
+        answer = data.split(":", 1)[1]
+        if answer not in ("yes", "no"):
+            send(chat, "انتخاب نامعتبر است.")
+            return
+        payload["allow_stacking"] = answer == "yes"
+        db.set_state(user, "admin_discount_rule_preview", payload)
+        send(chat, discount_rule_preview_text(payload),
+             inline([[{"text": "✅ تأیید و ثبت قانون", "callback_data": "discount_rule_confirm", "style": "success"}],
+                     [{"text": "❌ لغو", "callback_data": "discount_rule_cancel", "style": "danger"}]]))
+        return
+
+    if data == "discount_rule_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_rule_preview":
+            send(chat, "پیش‌نمایش قانون منقضی شده است.")
+            return
+        try:
+            targets = [(payload["scope"], str(target_id)) for target_id in payload.get("target_ids", [])]
+            rule_id = db.create_discount_rule(
+                payload["campaign_id"], payload["title"], payload["discount_type"],
+                payload["discount_value"], payload["scope"], payload.get("min_order_amount", 0),
+                payload.get("min_quantity", 0), payload.get("max_discount", 0),
+                payload.get("requires_code", False), False,
+                payload.get("allow_stacking", False), targets
+            )
+            payload["rule_id"] = rule_id
+            if payload.get("requires_code"):
+                db.set_state(user, "admin_discount_code_value", payload)
+                send(chat, "کد تخفیف را وارد کن.\n۳ تا ۳۲ نویسه انگلیسی، عدد یا زیرخط؛ مانند YALDA15.")
+            else:
+                finish_discount_campaign(user, chat, payload)
+        except Exception as exc:
+            send(chat, f"ثبت قانون ناموفق بود: {exc}")
+        return
+
+    if data == "discount_code_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_code_preview":
+            send(chat, "پیش‌نمایش کد منقضی شده است.")
+            return
+        try:
+            db.create_discount_code(
+                payload["campaign_id"], payload["rule_id"], payload["discount_code"],
+                payload.get("code_max_uses", 0), payload.get("code_max_uses_per_customer", 0)
+            )
+            finish_discount_campaign(user, chat, payload)
+        except Exception as exc:
+            send(chat, f"ثبت کد ناموفق بود: {exc}")
+        return
+
+    if data == "discount_rule_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state and state.startswith("admin_discount_"):
+            campaign_id = payload.get("campaign_id")
+            if campaign_id:
+                db.set_discount_campaign_status(campaign_id, "archived")
+            clear_state(user)
+            send(chat, "ساخت قانون تخفیف لغو شد؛ کمپین ناقص بایگانی شد.", admin_home())
+        else:
+            send(chat, "مرحله‌ای برای لغو وجود ندارد.")
+        return
+
+    if data == "discount_profit_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_profit_confirm":
+            send(chat, "پیش‌نمایش تنظیمات منقضی شده است.")
+            return
+        try:
+            db.set_discount_settings(payload["min_profit_amount"], payload["min_margin_bps"])
+            db.admin_log(user, "discount_profit_settings",
+                         f"min_profit_amount={payload['min_profit_amount']};min_margin_bps={payload['min_margin_bps']}")
+            clear_state(user)
+            send(chat, "✅ کف سود فروشگاه ذخیره شد.", admin_home())
+        except Exception as exc:
+            send(chat, f"ذخیره تنظیمات ناموفق بود: {exc}")
+        return
+
+    if data == "discount_profit_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        clear_state(user)
+        send(chat, "ویرایش کف سود لغو شد.", admin_home())
+        return
+
+    if data == "product_profit_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_product_profit_confirm":
+            send(chat, "پیش‌نمایش تنظیمات منقضی شده است.")
+            return
+        try:
+            ok = db.set_product_profit_floor(payload["product_id"], payload["min_profit_amount"], payload["min_margin_bps"])
+            if not ok:
+                raise ValueError("محصول پیدا نشد.")
+            db.admin_log(user, "product_profit_floor",
+                         f"product_id={payload['product_id']};min_profit_amount={payload['min_profit_amount']};min_margin_bps={payload['min_margin_bps']}")
+            clear_state(user)
+            send(chat, "✅ کف سود اختصاصی محصول ذخیره شد.", admin_home())
+        except Exception as exc:
+            send(chat, f"ذخیره کف سود محصول ناموفق بود: {exc}")
+        return
+
+    if data == "product_profit_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        clear_state(user)
+        send(chat, "ویرایش کف سود محصول لغو شد.", admin_home())
+        return
+
     if data == "discount_campaign_create":
         if not admin_required(user):
             send(chat, "دسترسی مدیریت معتبر نیست.")
@@ -3869,13 +4339,8 @@ def process_callback(callback):
                 max_uses_per_customer=payload.get("max_uses_per_customer", 0)
             )
             payload.update({"campaign_id": campaign_id, "scheduled": bool(payload.get("starts_at"))})
-            db.set_state(user, "admin_discount_rule_input", payload)
-            send(chat,
-                 "✅ کمپین ثبت شد. حالا قانون تخفیف آن را تعریف کن:\n"
-                 "نوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|"
-                 "حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\n"
-                 "درصد برحسب صدم درصد است؛ ۱۵۰۰ یعنی ۱۵٪.\n"
-                 "نمونه: percent|1500|cart|0|0|300000|1|1")
+            db.set_state(user, "admin_discount_rule_type", payload)
+            send(chat, "✅ کمپین ثبت شد. حالا نوع تخفیف را انتخاب کن:", discount_rule_type_keyboard())
         except Exception as exc:
             send(chat, f"ثبت کمپین ناموفق بود: {exc}")
         return
@@ -4386,8 +4851,11 @@ def process_callback(callback):
             send(chat, "دسترسی مدیریت معتبر نیست.")
             return
         product_id=safe_int(data.split(":",1)[1])
-        set_admin_state(user,"admin_product_profit_floor",{"product_id":product_id})
-        send(chat,"کف سود اختصاصی محصول را با قالب حداقل_سود_تومان|حاشیه_سود_درصد وارد کن. برای حذف محدودیت اختصاصی، 0|0 بفرست.")
+        if not db.get_product(product_id):
+            send(chat, "محصول پیدا نشد.")
+            return
+        set_admin_state(user, "admin_product_profit_min_amount", {"product_id": product_id})
+        send(chat, "حداقل سود مبلغی اختصاصی این محصول را به تومان وارد کن. ۰ یعنی بدون حداقل سود مبلغی.")
         return
 
     if data.startswith("admin_product:"):
