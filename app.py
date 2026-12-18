@@ -902,6 +902,22 @@ def process_customer_state(user, chat, message):
     if not state:
         return False
 
+    if state == "discount_code_input":
+        try:
+            discounts.set_cart_code(user, text)
+            result = discounts.preview(user, db.cart(user), get_shipping_cost("post"), text)
+            if text.strip() and not result.get("code"):
+                discounts.set_cart_code(user, "")
+                send(chat, "این کد معتبر، فعال یا واجد شرایط نیست.")
+                return True
+            clear_state(user)
+            send(chat, "کد تخفیف اعمال شد." if text.strip() else "کد تخفیف حذف شد.")
+            show_cart(user, chat)
+        except Exception:
+            log.exception("Discount code apply failed")
+            send(chat, "بررسی کد تخفیف ناموفق بود.")
+        return True
+
     if state == "receipt":
         send(chat, "برای این مرحله باید تصویر رسید پرداخت را ارسال کنید.")
         return True
@@ -3780,11 +3796,19 @@ def process_callback(callback):
 
         return
 
+    if data == "discount_code":
+        set_admin_state(user, "discount_code_input", {})
+        send(chat, "کد تخفیف را ارسال کنید. برای لغو، /cancel را بفرستید.")
+        return
+
+    if data == "discount_code_remove":
+        discounts.set_cart_code(user, "")
+        send(chat, "کد تخفیف از سبد حذف شد.")
+        show_cart(user, chat)
+        return
+
     if data == "checkout":
-        start_checkout(
-            user,
-            chat
-        )
+        start_checkout(user, chat)
         return
 
     if data.startswith("shipping:"):
