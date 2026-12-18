@@ -2332,7 +2332,7 @@ def process_admin_state(user, chat, text, state, payload):
                 line=line.strip()
                 if not line:
                     continue
-                parts=[x.strip() for x in re.split(r"[,;\\t]",line)]
+                parts=[x.strip() for x in re.split(r"[,;\t]",line)]
                 if len(parts)<2:
                     raise ValueError("هر ردیف باید دو ستون شناسه و قیمت خرید داشته باشد.")
                 left=normalize_digits(parts[0]).strip()
