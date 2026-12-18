@@ -526,7 +526,7 @@ def show_campaign_studio_campaigns(chat, page=0):
     }
     start = page * page_size
     selected = campaigns[start:start + page_size]
-    lines = ["🎨 استودیو محتوای کمپین", "", "کمپین را انتخاب کن تا محصولات مشمول و پوسترهای تبلیغاتی آن ساخته شوند."]
+    lines = ["🎨 استودیو محتوای کمپین", "", "کمپین را انتخاب کن تا اطلاعات محصول آماده شود؛ تصویر را خودت می‌سازی و می‌فرستی."]
     rows = []
     for item in selected:
         title = str(item.get("title") or "کمپین")[:32]
@@ -589,99 +589,109 @@ def send_campaign_studio_preview(user, chat, payload):
     payload["index"] = index
     db.set_state(user, "admin_campaign_studio", payload)
     item = items[index]
-    try:
-        image_ids = item.get("image_file_ids") or []
-        source_image = api.download_file(image_ids[0])
-        poster = campaign_studio.render_campaign_poster(
-            source_image=source_image,
-            campaign_title=campaign.get("title") or "جشنواره گام استایل",
-            product_title=item.get("product_title"),
-            old_price=item.get("old_price"),
-            new_price=item.get("new_price"),
-            discount_amount=item.get("discount_amount"),
-            discount_percent=item.get("discount_percent"),
-            code=item.get("code") or "",
-            style=payload.get("style", "auto")
-        )
-    except Exception as exc:
-        log.exception("Campaign poster generation failed: campaign_id=%s", payload.get("campaign_id"))
-        error_rows = []
-        if index + 1 < len(items):
-            error_rows.append([{"text": "رفتن به محصول بعدی ➡️", "callback_data": "campaign_studio_next"}])
-        error_rows.append([{"text": "🏁 پایان و بازگشت", "callback_data": "campaign_studio_close"}])
-        send(chat, f"ساخت پوستر این محصول ناموفق بود: {str(exc)[:180]}", inline(error_rows))
-        return
-
+    can_publish = bool(result.get("publishable") and item.get("code_publishable", True))
+    lines = [
+        f"🎯 {campaign.get('title') or 'جشنواره'}",
+        f"محصول: {item['product_title']}",
+        f"تنوع: {item['variant_title']}",
+        f"قیمت اصلی: {money(item['old_price'])}",
+        f"قیمت جشنواره: {money(item['new_price'])}",
+        f"میزان تخفیف: {money(item['discount_amount'])}",
+        f"درصد تخفیف: {int(item.get('discount_percent') or 0)}٪",
+    ]
+    if item.get("cost_unknown"):
+        lines.append("⚠️ قیمت خرید ثبت نشده؛ سود قابل تضمین نیست.")
+    if item.get("code"):
+        lines.append(f"کد تخفیف: {item['code']}")
+    if item.get("conditions"):
+        lines.append("شرایط: " + " | ".join(item["conditions"]))
+    lines.extend([
+        "",
+        "متن پیشنهادی برای هوش مصنوعی:",
+        f"یک تصویر تبلیغاتی حرفه‌ای و باکیفیت برای محصول «{item['product_title']}» بساز. خود محصول باید دقیقاً مطابق تصویر مرجع باشد؛ شکل، رنگ، لوگو و جزئیات آن را تغییر نده. ترکیب‌بندی شیک و تجاری، نورپردازی مناسب و پس‌زمینه متناسب با جشنواره داشته باشد. هیچ نوشته، عدد، قیمت یا لوگوی ساختگی داخل تصویر قرار نده؛ فضای خالی مناسبی برای درج متن تبلیغاتی باقی بگذار.",
+        "",
+        f"محصول {index + 1} از {len(items)}",
+    ])
+    if not can_publish:
+        lines.append("⚠️ کمپین یا کد تخفیف اکنون شرایط انتشار ندارد.")
     rows = []
     nav = []
     if index > 0:
-        nav.append({"text": "⬅️ محصول قبلی", "callback_data": "campaign_studio_prev"})
+        nav.append({"text": "⬅️ قبلی", "callback_data": "campaign_studio_prev"})
     if index + 1 < len(items):
-        nav.append({"text": "محصول بعدی ➡️", "callback_data": "campaign_studio_next"})
+        nav.append({"text": "بعدی ➡️", "callback_data": "campaign_studio_next"})
     if nav:
         rows.append(nav)
-    rows.append([
-        {"text": "خودکار", "callback_data": "campaign_studio_style:auto"},
-        {"text": "لوکس", "callback_data": "campaign_studio_style:luxury"},
-        {"text": "مناسبتی", "callback_data": "campaign_studio_style:festive"}
-    ])
-    if result.get("publishable") and item.get("code_publishable", True):
-        rows.append([{"text": "📣 انتشار این طرح در کانال", "callback_data": "campaign_studio_publish"}])
-    rows.append([{"text": "🏁 پایان و بازگشت", "callback_data": "campaign_studio_close"}])
-    can_publish = bool(result.get("publishable") and item.get("code_publishable", True))
-    caption = campaign_studio_caption(campaign, item, index, len(items), can_publish)
-    try:
-        api.send_photo(chat, poster, caption=caption, keyboard=inline(rows))
-    except Exception:
-        log.exception("Campaign poster preview upload failed")
-        send(chat, "ارسال پیش‌نمایش تصویر به بله ناموفق بود.")
+    rows.append([{"text": "📷 ارسال تصویر ساخته‌شده", "callback_data": "campaign_studio_image"}])
+    rows.append([{"text": "🏁 پایان", "callback_data": "campaign_studio_close"}])
+    send(chat, "\n".join(lines)[:3800], inline(rows))
+
+    image_id = str(payload.get("custom_image_file_id") or "").strip()
+    if image_id:
+        preview_caption = campaign_studio_caption(campaign, item, index, len(items), can_publish)
+        preview_rows = []
+        if can_publish:
+            preview_rows.append([{"text": "📣 انتشار در کانال", "callback_data": "campaign_studio_publish"}])
+        preview_rows.append([{"text": "🔄 تعویض تصویر", "callback_data": "campaign_studio_image"}])
+        preview_rows.append([{"text": "🏁 پایان", "callback_data": "campaign_studio_close"}])
+        api.send_photo(chat, image_id, caption=preview_caption, keyboard=inline(preview_rows))
+
+
+def campaign_studio_caption(campaign, item, index, total, publishable):
+    lines = [
+        f"🎉 {campaign.get('title') or 'جشنواره گام استایل'}",
+        f"📦 {item['product_title']} | {item['variant_title']}",
+        f"قیمت قبلی: {money(item['old_price'])}",
+        f"قیمت جشنواره: {money(item['new_price'])}",
+        f"تخفیف: {int(item.get('discount_percent') or 0)}٪",
+    ]
+    if item.get("cost_unknown"):
+        lines.append("⚠️ قیمت خرید ثبت نشده؛ سود قابل تضمین نیست.")
+    if item.get("code"):
+        lines.append(f"کد تخفیف: {item['code']}")
+    if item.get("conditions"):
+        lines.append("شرایط: " + " | ".join(item["conditions"]))
+    return "\n".join(lines)[:1000]
 
 
 def publish_campaign_studio_item(user, chat, payload):
     result = db.get_campaign_studio_items(payload.get("campaign_id"))
     if not result or not result.get("publishable"):
         send(chat, "این کمپین اکنون فعال یا در بازه انتشار نیست؛ انتشار انجام نشد.")
-        return
+        return False
     items = result.get("items") or []
     index = int(payload.get("index", 0))
     if index < 0 or index >= len(items):
         send(chat, "محصول انتخاب‌شده معتبر نیست.")
-        return
+        return False
     item = items[index]
+    image_id = str(payload.get("custom_image_file_id") or "").strip()
+    if not image_id:
+        send(chat, "ابتدا تصویر ساخته‌شده را ارسال کن.")
+        return False
     if not item.get("code_publishable", True):
         send(chat, "زمان اعتبار یا ظرفیت کد این تخفیف برای انتشار مناسب نیست.")
-        return
+        return False
     try:
         bot_username = str(getattr(config, "BOT_USERNAME", "")).strip().lstrip("@")
         if not bot_username:
             raise ValueError("شناسه ربات فروشگاه تنظیم نشده است.")
-        source_image = api.download_file((item.get("image_file_ids") or [""])[0])
-        poster = campaign_studio.render_campaign_poster(
-            source_image=source_image,
-            campaign_title=result["campaign"].get("title") or "جشنواره گام استایل",
-            product_title=item.get("product_title"),
-            old_price=item.get("old_price"),
-            new_price=item.get("new_price"),
-            discount_amount=item.get("discount_amount"),
-            discount_percent=item.get("discount_percent"),
-            code=item.get("code") or "",
-            style=payload.get("style", "auto")
-        )
         caption = campaign_studio_caption(
             result["campaign"], item, index, len(items), True
         )
         product_url = f"https://ble.ir/{bot_username}?start=product_{int(item['product_id'])}"
         keyboard = inline([[{"text": "🛒 مشاهده و خرید محصول", "url": product_url}]])
-        api.send_photo(config.CHANNEL_ID, poster, caption=caption, keyboard=keyboard)
+        api.send_photo(config.CHANNEL_ID, image_id, caption=caption, keyboard=keyboard)
         db.admin_log(
             user, "campaign_studio_publish",
             f"campaign_id={payload['campaign_id']};product_id={item['product_id']};variant_id={item['variant_id']}"
         )
-        send(chat, "✅ پوستر این محصول در کانال فروشگاه منتشر شد.")
+        send(chat, "✅ تصویر و اطلاعات محصول در کانال منتشر شد.")
+        return True
     except Exception as exc:
-        log.exception("Campaign poster publication failed")
-        send(chat, f"انتشار پوستر ناموفق بود: {str(exc)[:180]}")
-
+        log.exception("Campaign content publication failed")
+        send(chat, f"انتشار ناموفق بود: {str(exc)[:180]}")
+        return False
 
 
 # ==================================================
@@ -2065,6 +2075,25 @@ def process_photo(user, chat, message):
         return
 
     state, payload = state_payload(user)
+
+    if state == "admin_campaign_studio_wait_image":
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+        photos = message.get("photo") or []
+        if not photos:
+            send(chat, "لطفاً تصویر را به‌صورت عکس ارسال کن، نه فایل متنی.")
+            return
+        file_id = str(photos[-1].get("file_id") or "").strip()
+        if not file_id:
+            send(chat, "شناسه تصویر معتبر نیست؛ دوباره ارسال کن.")
+            return
+        payload["custom_image_file_id"] = file_id
+        db.set_state(user, "admin_campaign_studio", payload)
+        send(chat, "✅ تصویر دریافت شد. پیش‌نمایش و اطلاعات انتشار:")
+        send_campaign_studio_preview(user, chat, payload)
+        return
 
     if state == "admin_product_intake_collect":
         if not admin_required(user):
@@ -4672,7 +4701,7 @@ def process_callback(callback):
         if not campaign_id:
             send(chat, "شناسه کمپین معتبر نیست.")
             return
-        payload = {"campaign_id": campaign_id, "index": 0, "style": "auto"}
+        payload = {"campaign_id": campaign_id, "index": 0, "custom_image_file_id": ""}
         db.set_state(user, "admin_campaign_studio", payload)
         send_campaign_studio_preview(user, chat, payload)
         return
@@ -4683,23 +4712,23 @@ def process_callback(callback):
             return
         state, payload = state_payload(user)
         if state != "admin_campaign_studio":
-            send(chat, "پیش‌نمایش منقضی شده است.")
+            send(chat, "این مرحله منقضی شده است.")
             return
         payload["index"] = max(0, int(payload.get("index", 0)) + (-1 if data.endswith("prev") else 1))
+        payload["custom_image_file_id"] = ""
         send_campaign_studio_preview(user, chat, payload)
         return
 
-    if data.startswith("campaign_studio_style:"):
+    if data == "campaign_studio_image":
         if not admin_required(user):
             send(chat, "دسترسی مدیریت معتبر نیست.")
             return
         state, payload = state_payload(user)
-        style = data.split(":", 1)[1]
-        if state != "admin_campaign_studio" or style not in ("auto", "luxury", "festive"):
-            send(chat, "انتخاب طرح معتبر نیست.")
+        if state not in ("admin_campaign_studio", "admin_campaign_studio_wait_image"):
+            send(chat, "ابتدا یک محصول را از استودیو انتخاب کن.")
             return
-        payload["style"] = style
-        send_campaign_studio_preview(user, chat, payload)
+        db.set_state(user, "admin_campaign_studio_wait_image", payload)
+        send(chat, "تصویر نهایی ساخته‌شده با هوش مصنوعی را همین‌جا به‌صورت عکس بفرست. برای لغو این مرحله /cancel را ارسال کن.")
         return
 
     if data == "campaign_studio_publish":
@@ -4707,13 +4736,13 @@ def process_callback(callback):
             send(chat, "دسترسی مدیریت معتبر نیست.")
             return
         state, payload = state_payload(user)
-        if state != "admin_campaign_studio":
-            send(chat, "پیش‌نمایش منقضی شده است.")
+        if state != "admin_campaign_studio" or not payload.get("custom_image_file_id"):
+            send(chat, "ابتدا تصویر ساخته‌شده را ارسال و پیش‌نمایش آن را بررسی کن.")
             return
         db.set_state(user, "admin_campaign_studio_publish_confirm", payload)
-        send(chat, "این پوستر با همین قیمت و شرایط در کانال فروشگاه منتشر شود؟",
+        send(chat, "تصویر و اطلاعات همین محصول در کانال منتشر شود؟",
              inline([[{"text": "✅ تأیید انتشار", "callback_data": "campaign_studio_publish_confirm", "style": "success"}],
-                     [{"text": "↩️ بازگشت به پیش‌نمایش", "callback_data": "campaign_studio_publish_cancel"}]]))
+                     [{"text": "↩️ بازگشت", "callback_data": "campaign_studio_publish_cancel"}]]))
         return
 
     if data == "campaign_studio_publish_confirm":
@@ -4725,8 +4754,10 @@ def process_callback(callback):
             send(chat, "تأیید انتشار منقضی شده است.")
             return
         db.set_state(user, "admin_campaign_studio", payload)
-        publish_campaign_studio_item(user, chat, payload)
-        send_campaign_studio_preview(user, chat, payload)
+        if publish_campaign_studio_item(user, chat, payload):
+            payload["custom_image_file_id"] = ""
+            db.set_state(user, "admin_campaign_studio", payload)
+            send_campaign_studio_preview(user, chat, payload)
         return
 
     if data == "campaign_studio_publish_cancel":
