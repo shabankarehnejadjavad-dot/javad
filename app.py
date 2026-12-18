@@ -2243,7 +2243,11 @@ def get_shipping_cost(method):
 
 def show_discount_dashboard(chat):
     campaigns = discounts.list_campaigns()
-    rows = [[{"text": "➕ ساخت کمپین", "callback_data": "discount_campaign_new"}]]
+    rows = [
+        [{"text": "➕ ساخت کمپین", "callback_data": "discount_campaign_new"}],
+        [{"text": "📥 ورود گروهی قیمت خرید (CSV)", "callback_data": "discount_cost_import"}],
+        [{"text": "🛡 تنظیم کف سود فروشگاه", "callback_data": "discount_profit_floor"}],
+    ]
     for campaign in campaigns[:30]:
         rows.append([{
             "text": f"#{campaign['id']} | {campaign['name']} | {campaign['status']}",
@@ -2292,6 +2296,43 @@ def process_admin_state(user, chat, text, state, payload):
     if not admin_required(user):
         clear_state(user)
         send(chat, "نشست مدیریت منقضی شده است.")
+        return True
+
+    if state == "admin_discount_cost_import":
+        try:
+            result = discounts.import_cost_prices_csv(text)
+            if result["errors"]:
+                send(chat, "هیچ تغییری اعمال نشد:\n" + "\n".join(result["errors"][:20]))
+            else:
+                clear_state(user)
+                db.admin_log(user, "variant_cost_import", "updated=" + str(result["updated"]))
+                send(chat, "قیمت خرید " + str(result["updated"]) + " تنوع وارد شد.", admin_home())
+        except Exception as exc:
+            send(chat, str(exc))
+        return True
+
+    if state == "admin_discount_floor_amount":
+        value = normalize_digits(text).strip()
+        if not value.isdigit():
+            send(chat, "مبلغ باید عدد صحیح غیرمنفی باشد.")
+            return True
+        payload["min_amount"] = int(value)
+        set_admin_state(user, "admin_discount_floor_margin", payload)
+        send(chat, "حداقل حاشیه سود را به درصد وارد کنید (۰ تا ۹۹):")
+        return True
+
+    if state == "admin_discount_floor_margin":
+        value = normalize_digits(text).strip()
+        if not value.isdigit() or int(value) >= 100:
+            send(chat, "درصد باید عددی بین ۰ تا ۹۹ باشد.")
+            return True
+        try:
+            discounts.set_profit_floor(int(payload.get("min_amount", 0)), int(value) * 100)
+            clear_state(user)
+            db.admin_log(user, "discount_profit_floor_update", "amount=" + str(payload.get("min_amount")) + ";margin_bps=" + str(int(value)*100))
+            send(chat, "کف سود فروشگاه ذخیره شد.", admin_home())
+        except Exception as exc:
+            send(chat, str(exc))
         return True
 
     if state == "admin_discount_campaign_name":
@@ -4009,7 +4050,8 @@ def process_callback(callback):
         "bot_identity_remove_photo_confirm",
         "discount_campaigns", "discount_campaign_new",
         "discount_campaign_toggle:", "discount_campaign_view:",
-        "discount_rule_new:", "discount_code_new:"
+        "discount_rule_new:", "discount_code_new:",
+        "discount_cost_import", "discount_profit_floor"
     )
 
     if data.startswith(admin_prefixes):
@@ -4053,6 +4095,16 @@ def process_callback(callback):
         except Exception:
             log.exception("Bot profile photo removal failed")
             send(chat, "❌ حذف تصویر پروفایل ناموفق بود.", bot_identity_menu())
+        return
+
+    if data == "discount_cost_import":
+        set_admin_state(user, "admin_discount_cost_import", {})
+        send(chat, "محتوای CSV را با سرستون variant_id,cost_price ارسال کنید. نمونه:\nvariant_id,cost_price\n12,850000")
+        return
+
+    if data == "discount_profit_floor":
+        set_admin_state(user, "admin_discount_floor_amount", {})
+        send(chat, "حداقل سود مبلغی هر کالا را به تومان وارد کنید (۰ برای غیرفعال‌کردن):")
         return
 
     if data == "discount_campaigns":
