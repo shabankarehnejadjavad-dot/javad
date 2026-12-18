@@ -2289,6 +2289,54 @@ def process_admin_state(user, chat, text, state, payload):
         send(chat, "نشست مدیریت منقضی شده است.")
         return True
 
+    if state == "admin_discount_campaign_name":
+        if len(text) < 3:
+            send(chat, "نام کمپین باید حداقل سه نویسه باشد.")
+            return True
+        try:
+            campaign_id = discounts.create_campaign(text)
+            db.admin_log(user, "discount_campaign_create", f"campaign_id={campaign_id}")
+            clear_state(user)
+            send(chat, f"کمپین شماره {campaign_id} ساخته شد.", inline([
+                [{"text": "➕ قانون درصدی سبد", "callback_data": f"discount_rule_new:{campaign_id}"}],
+                [{"text": "🏷 فهرست کمپین‌ها", "callback_data": "discount_campaigns"}]
+            ]))
+        except Exception as exc:
+            send(chat, str(exc))
+        return True
+
+    if state == "admin_discount_rule_value":
+        value = parse_positive_int(text)
+        if value is None or value > 100:
+            send(chat, "درصد باید عددی بین ۱ تا ۱۰۰ باشد.")
+            return True
+        try:
+            discounts.add_rule(
+                safe_int(payload.get("campaign_id")),
+                "تخفیف درصدی سبد", "percent", "cart", value * 100
+            )
+            clear_state(user)
+            send(chat, "قانون ساخته شد. کمپین را از فهرست فعال کنید.")
+            show_discount_dashboard(chat)
+        except Exception as exc:
+            send(chat, str(exc))
+        return True
+
+    if state == "admin_discount_code_value":
+        try:
+            discounts.create_code(
+                safe_int(payload.get("campaign_id")),
+                safe_int(payload.get("rule_id")), text, per_customer_limit=1
+            )
+            clear_state(user)
+            db.admin_log(user, "discount_code_create", f"campaign_id={payload.get('campaign_id')}")
+            send(chat, "کد تخفیف ساخته شد.", inline([
+                [{"text": "🏷 مدیریت کمپین‌ها", "callback_data": "discount_campaigns"}]
+            ]))
+        except Exception as exc:
+            send(chat, str(exc))
+        return True
+
     # ----------------------------------------------
     # تنظیمات هویت ربات
     # ----------------------------------------------
@@ -3953,7 +4001,10 @@ def process_callback(callback):
         "bot_identity_name",
         "bot_identity_description",
         "bot_identity_remove_photo",
-        "bot_identity_remove_photo_confirm"
+        "bot_identity_remove_photo_confirm",
+        "discount_campaigns", "discount_campaign_new",
+        "discount_campaign_toggle:", "discount_campaign_view:",
+        "discount_rule_new:", "discount_code_new:"
     )
 
     if data.startswith(admin_prefixes):
@@ -3997,6 +4048,70 @@ def process_callback(callback):
         except Exception:
             log.exception("Bot profile photo removal failed")
             send(chat, "❌ حذف تصویر پروفایل ناموفق بود.", bot_identity_menu())
+        return
+
+    if data == "discount_campaigns":
+        show_discount_dashboard(chat)
+        return
+
+    if data == "discount_campaign_new":
+        set_admin_state(user, "admin_discount_campaign_name", {})
+        send(chat, "نام کمپین جدید را وارد کنید:")
+        return
+
+    if data.startswith("discount_campaign_toggle:"):
+        campaign_id = safe_int(data.split(":", 1)[1])
+        campaign = discounts.get_campaign(campaign_id)
+        if not campaign:
+            send(chat, "کمپین پیدا نشد.")
+            return
+        try:
+            discounts.set_campaign_status(
+                campaign_id,
+                "paused" if campaign["status"] == "active" else "active"
+            )
+            db.admin_log(user, "discount_campaign_status", f"campaign_id={campaign_id}")
+            show_discount_dashboard(chat)
+        except Exception as exc:
+            send(chat, str(exc))
+        return
+
+    if data.startswith("discount_campaign_view:"):
+        campaign_id = safe_int(data.split(":", 1)[1])
+        campaign = discounts.get_campaign(campaign_id)
+        if not campaign:
+            send(chat, "کمپین پیدا نشد.")
+            return
+        rules = discounts.list_rules(campaign_id)
+        codes = discounts.list_codes(campaign_id)
+        lines = [f"🏷 {campaign['name']}", f"وضعیت: {campaign['status']}",
+                 f"قوانین: {len(rules)}", f"کدها: {len(codes)}"]
+        for rule in rules:
+            lines.append(f"قانون {rule['id']}: {rule['name']} | {rule['discount_type']} | {rule['scope']} | {rule['value']}")
+        for item in codes:
+            lines.append(f"کد {item['code']} | مصرف {item['used_count']}")
+        send(chat, "\n".join(lines), inline([
+            [{"text": "➕ افزودن قانون درصدی سبد", "callback_data": f"discount_rule_new:{campaign_id}"}],
+            [{"text": "➕ ساخت کد برای قانون اول", "callback_data": f"discount_code_new:{campaign_id}"}],
+            [{"text": "🔙 بازگشت", "callback_data": "discount_campaigns"}]
+        ]))
+        return
+
+    if data.startswith("discount_rule_new:"):
+        campaign_id = safe_int(data.split(":", 1)[1])
+        set_admin_state(user, "admin_discount_rule_value", {"campaign_id": campaign_id})
+        send(chat, "درصد تخفیف را وارد کنید (مثلاً ۱۵):")
+        return
+
+    if data.startswith("discount_code_new:"):
+        campaign_id = safe_int(data.split(":", 1)[1])
+        rules = discounts.list_rules(campaign_id)
+        if not rules:
+            send(chat, "ابتدا برای کمپین یک قانون بسازید.")
+            return
+        set_admin_state(user, "admin_discount_code_value",
+                        {"campaign_id": campaign_id, "rule_id": rules[0]["id"]})
+        send(chat, "متن کد تخفیف را وارد کنید:")
         return
 
     if data == "admin_home":
@@ -4518,6 +4633,8 @@ def handle_update(update):
 
 def main():
     db.init_db()
+    with db.connect() as con:
+        discounts.init_schema(con)
 
     log.info(
         "Gam Style bot started"
