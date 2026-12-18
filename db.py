@@ -3056,6 +3056,7 @@ def get_campaign_studio_items(campaign_id):
         settings.setdefault("min_profit_amount", 0)
         settings.setdefault("min_margin_bps", 0)
 
+        current = datetime.now(timezone.utc)
         items = []
         missing_images = 0
         for row in product_rows:
@@ -3187,7 +3188,6 @@ def get_campaign_studio_items(campaign_id):
 
         starts_at = str(campaign.get("starts_at") or "")
         ends_at = str(campaign.get("ends_at") or "")
-        current = datetime.now(timezone.utc)
         in_window = True
         try:
             start_dt = datetime.fromisoformat(starts_at.replace("Z", "+00:00")) if starts_at else None
