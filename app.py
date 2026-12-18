@@ -171,7 +171,7 @@ def discount_quick_preview_text(payload):
     return (
         "پیش‌نمایش تخفیف\n\n"
         f"نام: {payload['title']}\nنوع: {kind}\nمقدار: {amount}\n"
-        f"محدوده: {scopes.get(payload.get('scope'), payload.get('scope'))}\n"
+        f"محدوده: {'همه محصولات' if payload.get('quick_all_products') else scopes.get(payload.get('scope'), payload.get('scope'))}\\n"
         f"موارد مشمول: {discount_target_summary(payload) if payload.get('scope') in ('product', 'category') else 'همه موارد در محدوده انتخاب‌شده'}\n\n"
         "تخفیف بدون کد، بدون محدودیت زمانی و با رعایت خودکار کف سود فعال می‌شود.\n"
         "ثبت شود؟"
@@ -4521,6 +4521,7 @@ def process_callback(callback):
             return
         payload["scope"] = "product" if scope == "all" else scope
         if scope == "all":
+            payload["quick_all_products"] = True
             payload["target_ids"] = [str(p["id"]) for p in db.list_products(active_only=True)]
             if not payload["target_ids"]:
                 send(chat, "هنوز محصول فعالی برای اعمال تخفیف وجود ندارد.")
