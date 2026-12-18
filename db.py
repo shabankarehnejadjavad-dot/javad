@@ -2782,6 +2782,29 @@ def create_discount_code(campaign_id,rule_id,code,max_uses=0,max_uses_per_custom
         ))
 
 
+def update_discount_campaign(campaign_id, title, starts_at="", ends_at="", max_uses=0, max_uses_per_customer=0):
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("نام کمپین الزامی است.")
+    max_uses = int(max_uses)
+    max_uses_per_customer = int(max_uses_per_customer)
+    if max_uses < 0 or max_uses_per_customer < 0:
+        raise ValueError("سقف استفاده نمی‌تواند منفی باشد.")
+    parsed_start = datetime.fromisoformat(str(starts_at).replace("Z", "+00:00")) if starts_at else None
+    parsed_end = datetime.fromisoformat(str(ends_at).replace("Z", "+00:00")) if ends_at else None
+    if parsed_start and parsed_start.tzinfo is None: parsed_start = parsed_start.replace(tzinfo=timezone.utc)
+    if parsed_end and parsed_end.tzinfo is None: parsed_end = parsed_end.replace(tzinfo=timezone.utc)
+    if parsed_start and parsed_end and parsed_end <= parsed_start:
+        raise ValueError("زمان پایان کمپین باید بعد از زمان شروع باشد.")
+    with connect() as con:
+        cur = con.execute("""
+            UPDATE discount_campaigns
+            SET title=?, starts_at=?, ends_at=?, max_uses=?, max_uses_per_customer=?, updated_at=?
+            WHERE id=? AND status<>'archived'
+        """, (title,str(starts_at or ""),str(ends_at or ""),max_uses,max_uses_per_customer,now(),int(campaign_id)))
+        return cur.rowcount > 0
+
+
 def set_discount_campaign_status(campaign_id,status):
     if status not in ("draft","scheduled","active","paused","ended","archived"): raise ValueError("وضعیت کمپین نامعتبر است.")
     with connect() as con:
