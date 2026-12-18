@@ -7,6 +7,7 @@ import re
 
 import config
 import db
+import discount_engine as discounts
 
 from bale_api import BaleAPI
 from keyboards import (
