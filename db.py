@@ -2999,15 +2999,15 @@ def get_campaign_studio_items(campaign_id):
             rule["title"] = campaign.get("title") or rule.get("title") or "تخفیف کمپین"
             # Scheduled campaigns can be designed before their start date.
             # Publishing is independently guarded by the campaign window below.
+            rule["studio_min_order_amount"] = int(rule.get("min_order_amount") or 0)
+            rule["studio_min_quantity"] = int(rule.get("min_quantity") or 0)
+            rule["studio_new_customer_only"] = bool(rule.get("new_customer_only"))
             rule["starts_at"] = ""
             rule["ends_at"] = ""
             rule["min_order_amount"] = 0
             rule["min_quantity"] = 0
             rule["allow_stacking"] = bool(rule.get("allow_stacking") and campaign.get("allow_stacking"))
             rule["requires_code"] = bool(rule.get("requires_code"))
-            rule["studio_min_order_amount"] = int(rule.get("min_order_amount") or 0)
-            rule["studio_min_quantity"] = int(rule.get("min_quantity") or 0)
-            rule["studio_new_customer_only"] = bool(rule.get("new_customer_only"))
             if rule["requires_code"]:
                 code_rows = con.execute(
                     "SELECT * FROM discount_codes WHERE campaign_id=? AND rule_id=? AND status='active' ORDER BY id",
