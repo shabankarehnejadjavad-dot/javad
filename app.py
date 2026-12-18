@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import re
+from datetime import datetime, timedelta, timezone
 
 import config
 import db
@@ -213,6 +214,52 @@ def parse_positive_int(value):
 
     number = int(value)
     return number if number > 0 else None
+
+
+
+def jalali_to_gregorian(jy, jm, jd):
+    """Convert a Jalali date to Gregorian without third-party dependencies."""
+    breaks = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210,
+              1635, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178]
+    if jy < breaks[0] or jy >= breaks[-1]:
+        raise ValueError("سال شمسی خارج از محدوده معتبر است.")
+    gy = jy + 621
+    leap_j, jp, jump = -14, breaks[0], 0
+    for jm_break in breaks[1:]:
+        jump = jm_break - jp
+        if jy < jm_break:
+            break
+        leap_j += (jump // 33) * 8 + (jump % 33) // 4
+        jp = jm_break
+    n = jy - jp
+    leap_j += (n // 33) * 8 + ((n % 33) + 3) // 4
+    if jump % 33 == 4 and jump - n == 4:
+        leap_j += 1
+    leap_g = gy // 4 - (((gy // 100) + 1) * 3 // 4) - 150
+    march = 20 + leap_j - leap_g
+    offset = (jm - 1) * 31 + jd - 1 if jm <= 7 else 186 + (jm - 7) * 30 + jd - 1
+    return datetime(gy, 3, march) + timedelta(days=offset)
+
+
+def parse_jalali_campaign_date(value, end_exclusive=False):
+    raw = normalize_digits(value).strip()
+    if raw in ("-", "ندارد", "بدون محدودیت", "بدون تاریخ"):
+        return ""
+    match = re.fullmatch(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", raw)
+    if not match:
+        raise ValueError("تاریخ را به شکل ۱۴۰۵/۰۹/۲۸ وارد کن؛ برای تاریخ نامحدود، - بفرست.")
+    jy, jm, jd = map(int, match.groups())
+    if not 1 <= jm <= 12 or not 1 <= jd <= (31 if jm <= 6 else 30):
+        raise ValueError("روز یا ماه شمسی معتبر نیست.")
+    if jm == 12:
+        year_days = (jalali_to_gregorian(jy + 1, 1, 1) - jalali_to_gregorian(jy, 1, 1)).days
+        if jd > year_days - 336:
+            raise ValueError("روز واردشده در اسفند این سال معتبر نیست.")
+    gregorian = jalali_to_gregorian(jy, jm, jd)
+    if end_exclusive:
+        gregorian += timedelta(days=1)
+    iran_local = gregorian.replace(tzinfo=timezone(timedelta(hours=3, minutes=30)))
+    return iran_local.astimezone(timezone.utc).isoformat()
 
 
 def safe_int(value, default=0):
@@ -2404,35 +2451,65 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
     if state == "admin_discount_campaign_title":
+        title = text.strip()
+        if len(title) < 3:
+            send(chat, "نام کمپین باید حداقل سه نویسه باشد. دوباره نام را بفرست یا /cancel را بزن.")
+            return True
+        payload = {"title": title}
+        db.set_state(user, "admin_discount_campaign_start", payload)
+        send(chat, "تاریخ شروع کمپین چه روزی باشد؟\nقالب: ۱۴۰۵/۰۹/۲۸\nبرای بدون تاریخ شروع، - بفرست.\nبرای لغو: /cancel")
+        return True
+
+    if state == "admin_discount_campaign_start":
         try:
-            parts = [x.strip() for x in text.split("|")]
-            title = parts[0]
-            if len(title) < 3:
-                raise ValueError("نام کمپین باید حداقل سه نویسه باشد.")
-            starts_at = parts[1] if len(parts) > 1 else ""
-            ends_at = parts[2] if len(parts) > 2 else ""
-            max_uses = int(normalize_digits(parts[3])) if len(parts) > 3 and parts[3] else 0
-            max_per_customer = int(normalize_digits(parts[4])) if len(parts) > 4 and parts[4] else 0
-            campaign_id = db.create_discount_campaign(
-                title, starts_at=starts_at, ends_at=ends_at,
-                allow_stacking=True, max_uses=max_uses,
-                max_uses_per_customer=max_per_customer
-            )
-            payload = {
-                "campaign_id": campaign_id, "title": title,
-                "starts_at": starts_at, "scheduled": bool(starts_at)
-            }
-            db.set_state(user, "admin_discount_rule_input", payload)
-            send(
-                chat,
-                "قانون را بفرست:\n"
-                "نوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|"
-                "حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\n"
-                "درصد برحسب صدم درصد است؛ ۱۵۰۰ یعنی ۱۵٪.\n"
-                "نمونه: percent|1500|cart|0|0|300000|1|1"
-            )
+            payload["starts_at"] = parse_jalali_campaign_date(text)
+            db.set_state(user, "admin_discount_campaign_end", payload)
+            send(chat, "تاریخ پایان کمپین چه روزی باشد؟\nقالب: ۱۴۰۵/۱۰/۰۵\nروز پایان هم جزو روزهای کمپین حساب می‌شود. برای بدون تاریخ پایان، - بفرست.")
         except Exception as exc:
-            send(chat, f"ساخت کمپین ناموفق بود: {exc}")
+            send(chat, f"{exc}\nتاریخ شروع را دوباره بفرست.")
+        return True
+
+    if state == "admin_discount_campaign_end":
+        try:
+            payload["ends_at"] = parse_jalali_campaign_date(text, end_exclusive=True)
+            if payload.get("starts_at") and payload["ends_at"] and payload["ends_at"] <= payload["starts_at"]:
+                raise ValueError("تاریخ پایان باید بعد از تاریخ شروع باشد.")
+            db.set_state(user, "admin_discount_campaign_max_uses", payload)
+            send(chat, "سقف استفاده کل کمپین چقدر باشد؟\nفقط عدد بفرست؛ ۰ یعنی نامحدود.")
+        except Exception as exc:
+            send(chat, f"{exc}\nتاریخ پایان را دوباره بفرست.")
+        return True
+
+    if state == "admin_discount_campaign_max_uses":
+        raw = normalize_digits(text).strip()
+        if not raw.isdigit():
+            send(chat, "فقط عدد صحیح نامنفی بفرست؛ ۰ یعنی نامحدود.")
+            return True
+        payload["max_uses"] = int(raw)
+        db.set_state(user, "admin_discount_campaign_max_per_customer", payload)
+        send(chat, "سقف استفاده برای هر مشتری چقدر باشد؟\nفقط عدد بفرست؛ ۰ یعنی نامحدود.")
+        return True
+
+    if state == "admin_discount_campaign_max_per_customer":
+        raw = normalize_digits(text).strip()
+        if not raw.isdigit():
+            send(chat, "فقط عدد صحیح نامنفی بفرست؛ ۰ یعنی نامحدود.")
+            return True
+        payload["max_uses_per_customer"] = int(raw)
+        db.set_state(user, "admin_discount_campaign_confirm", payload)
+        send(chat,
+             "پیش‌نمایش کمپین\n\n"
+             f"نام: {payload['title']}\nشروع (UTC): {payload.get('starts_at') or 'بدون محدودیت'}\n"
+             f"پایان انحصاری (UTC): {payload.get('ends_at') or 'بدون محدودیت'}\n"
+             f"سقف کل: {payload['max_uses'] or 'نامحدود'}\n"
+             f"سقف هر مشتری: {payload['max_uses_per_customer'] or 'نامحدود'}\n\n"
+             "اطلاعات تأیید می‌شود؟",
+             inline([[{"text":"✅ تأیید و ادامه","callback_data":"discount_campaign_confirm","style":"success"}],
+                     [{"text":"❌ لغو ساخت کمپین","callback_data":"discount_campaign_cancel","style":"danger"}]]))
+        return True
+
+    if state == "admin_discount_campaign_confirm":
+        send(chat, "برای ثبت کمپین از دکمه «تأیید و ادامه» استفاده کن یا /cancel را بفرست.")
         return True
 
     if state == "admin_discount_rule_input":
@@ -3770,17 +3847,52 @@ def process_callback(callback):
 
     if data == "discount_campaign_create":
         if not admin_required(user):
-            send(chat,"دسترسی مدیریت معتبر نیست.")
+            send(chat, "دسترسی مدیریت معتبر نیست.")
             return
-        set_admin_state(user,"admin_discount_campaign_title",{})
-        send(
-            chat,
-            "مشخصات کمپین را با | جدا کن:\n"
-            "نام|شروع UTC اختیاری|پایان UTC اختیاری|سقف کل|سقف هر مشتری\n"
-            "برای سقف نامحدود 0 بگذار. تاریخ‌ها ISO مانند 2026-12-20T00:00:00+00:00 هستند.\n"
-            "نمونه: یلدای زمستانی|2026-12-20T00:00:00+00:00|2026-12-30T00:00:00+00:00|500|1"
-        )
+        set_admin_state(user, "admin_discount_campaign_title", {})
+        send(chat, "نام کمپین تخفیف چیست؟\nنام را بفرست.\nبرای لغو در هر مرحله /cancel را بفرست.")
         return
+
+    if data == "discount_campaign_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_campaign_confirm":
+            send(chat, "مرحله ساخت کمپین منقضی شده است. دوباره شروع کن.")
+            return
+        try:
+            campaign_id = db.create_discount_campaign(
+                payload["title"], starts_at=payload.get("starts_at", ""),
+                ends_at=payload.get("ends_at", ""), allow_stacking=True,
+                max_uses=payload.get("max_uses", 0),
+                max_uses_per_customer=payload.get("max_uses_per_customer", 0)
+            )
+            payload.update({"campaign_id": campaign_id, "scheduled": bool(payload.get("starts_at"))})
+            db.set_state(user, "admin_discount_rule_input", payload)
+            send(chat,
+                 "✅ کمپین ثبت شد. حالا قانون تخفیف آن را تعریف کن:\n"
+                 "نوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|"
+                 "حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\n"
+                 "درصد برحسب صدم درصد است؛ ۱۵۰۰ یعنی ۱۵٪.\n"
+                 "نمونه: percent|1500|cart|0|0|300000|1|1")
+        except Exception as exc:
+            send(chat, f"ثبت کمپین ناموفق بود: {exc}")
+        return
+
+    if data == "discount_campaign_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, _ = state_payload(user)
+        if state == "admin_discount_campaign_confirm":
+            clear_state(user)
+            send(chat, "ساخت کمپین لغو شد؛ چیزی ثبت نشد.")
+            show_discount_admin(chat)
+        else:
+            send(chat, "مرحله ساخت کمپین پیدا نشد.")
+        return
+
     if data == "discount_admin":
         if not admin_required(user):
             send(chat, "دسترسی مدیریت معتبر نیست.")
