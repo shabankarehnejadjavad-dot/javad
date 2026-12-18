@@ -521,3 +521,35 @@ def release_redemption(con: sqlite3.Connection, order_id: int) -> None:
                         (row["code_id"],))
     con.execute("""UPDATE discount_redemptions SET status='released',updated_at=?
         WHERE order_id=? AND status='reserved'""", (db.now(), int(order_id)))
+
+
+def get_cart_code(user_id: int) -> str:
+    with db.connect() as con:
+        init_schema(con)
+        row = con.execute("SELECT code FROM cart_discount_state WHERE user_id=?",
+                          (int(user_id),)).fetchone()
+        return str(row["code"]) if row else ""
+
+
+def get_campaign(campaign_id: int) -> dict | None:
+    with db.connect() as con:
+        init_schema(con)
+        row = con.execute("SELECT * FROM discount_campaigns WHERE id=?",
+                          (int(campaign_id),)).fetchone()
+        return dict(row) if row else None
+
+
+def list_rules(campaign_id: int) -> list[dict]:
+    with db.connect() as con:
+        init_schema(con)
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM discount_rules WHERE campaign_id=? ORDER BY id",
+            (int(campaign_id),)).fetchall()]
+
+
+def list_codes(campaign_id: int) -> list[dict]:
+    with db.connect() as con:
+        init_schema(con)
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM discount_codes WHERE campaign_id=? ORDER BY id DESC",
+            (int(campaign_id),)).fetchall()]
