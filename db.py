@@ -2718,3 +2718,21 @@ def import_variant_cost_prices(rows, admin_id=None):
         con.execute("INSERT INTO admin_logs(admin_id,action,details,created_at) VALUES(?,?,?,?)",
             (int(admin_id or 0),"variant_cost_price_import",f"rows={len(normalized)}",now()))
     return len(normalized)
+
+
+def set_discount_settings(min_profit_amount=0, min_margin_bps=0):
+    amount=int(min_profit_amount)
+    margin=int(min_margin_bps)
+    if amount<0 or margin<0 or margin>=10000:
+        raise ValueError("کف سود نامعتبر است.")
+    with connect() as con:
+        con.executemany(
+            "INSERT INTO discount_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [("min_profit_amount",amount),("min_margin_bps",margin)]
+        )
+
+
+def get_discount_settings():
+    with connect() as con:
+        values={r["key"]:int(r["value"] or 0) for r in con.execute("SELECT key,value FROM discount_settings").fetchall()}
+    return {"min_profit_amount":values.get("min_profit_amount",0),"min_margin_bps":values.get("min_margin_bps",0)}
