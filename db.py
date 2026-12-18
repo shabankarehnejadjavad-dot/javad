@@ -2733,10 +2733,19 @@ def create_discount_campaign(title, starts_at="", ends_at="", priority=0, allow_
 
 
 def create_discount_rule(campaign_id,title,discount_type,discount_value,scope="cart",min_order_amount=0,min_quantity=0,max_discount=0,requires_code=False,new_customer_only=False,allow_stacking=False,targets=None):
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("عنوان قانون تخفیف الزامی است.")
     if discount_type not in ("percent","fixed") or scope not in ("product","variant","category","cart","shipping"):
         raise ValueError("نوع یا محدوده تخفیف نامعتبر است.")
     value=int(discount_value)
-    if value<=0 or (discount_type=="percent" and value>10000): raise ValueError("مقدار تخفیف نامعتبر است.")
+    min_order_amount = int(min_order_amount)
+    min_quantity = int(min_quantity)
+    max_discount = int(max_discount)
+    if value<=0 or (discount_type=="percent" and value>10000):
+        raise ValueError("مقدار تخفیف نامعتبر است.")
+    if min_order_amount < 0 or min_quantity < 0 or max_discount < 0:
+        raise ValueError("شرط حداقل یا سقف تخفیف نمی‌تواند منفی باشد.")
     with connect() as con:
         if not con.execute("SELECT 1 FROM discount_campaigns WHERE id=?",(int(campaign_id),)).fetchone(): raise ValueError("کمپین پیدا نشد.")
         cur=con.execute("""INSERT INTO discount_rules(campaign_id,title,discount_type,discount_value,scope,min_order_amount,min_quantity,max_discount,requires_code,new_customer_only,allow_stacking,status)
