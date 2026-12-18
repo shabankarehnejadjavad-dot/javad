@@ -60,6 +60,8 @@ def _in_window(rule: dict, now: datetime) -> bool:
 def _eligible(rule: dict, items: list[dict], subtotal: int, customer: dict, now: datetime) -> list[int]:
     if rule.get("status", "active") != "active" or not _in_window(rule, now):
         return []
+    if not _in_window({"starts_at": rule.get("code_starts_at"), "ends_at": rule.get("code_ends_at")}, now):
+        return []
     if subtotal < _int(rule.get("min_order_amount")):
         return []
     if sum(_int(i.get("quantity")) for i in items) < _int(rule.get("min_quantity")):
