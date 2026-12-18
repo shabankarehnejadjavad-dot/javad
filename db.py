@@ -1668,6 +1668,8 @@ def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
         if rule.get("requires_code"):
             if code_record and int(code_record["rule_id"]) == int(rule["id"]):
                 rule["code"] = code
+                rule["code_starts_at"] = code_record["starts_at"] or ""
+                rule["code_ends_at"] = code_record["ends_at"] or ""
             else:
                 continue
         rules.append(rule)
