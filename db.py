@@ -3034,7 +3034,7 @@ def get_campaign_studio_items(campaign_id):
         product_rows = con.execute("""
             SELECT p.id AS product_id,p.title AS product_title,p.category,
                    p.min_profit_amount,p.min_margin_bps,p.image_file_id,
-                   v.id AS variant_id,v.title AS variant_title,v.price,v.cost_price
+                   v.id AS variant_id,v.title AS variant_title,v.price,v.cost_price,v.stock
             FROM products p
             JOIN variants v ON v.product_id=p.id
             WHERE p.active=1 AND v.active=1
@@ -3063,6 +3063,8 @@ def get_campaign_studio_items(campaign_id):
             item = dict(row)
             product_id = int(item["product_id"])
             variant_id = int(item["variant_id"])
+            if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
+                continue
             image_ids = image_map.get(product_id) or (
                 [str(item.get("image_file_id") or "").strip()]
                 if str(item.get("image_file_id") or "").strip() else []
