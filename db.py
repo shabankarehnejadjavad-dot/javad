@@ -3059,11 +3059,16 @@ def get_campaign_studio_items(campaign_id):
         current = datetime.now(timezone.utc)
         items = []
         missing_images = 0
+        skipped_no_stock = 0
+        skipped_missing_cost = 0
+        skipped_no_matching_rule = 0
+        skipped_profit_floor = 0
         for row in product_rows:
             item = dict(row)
             product_id = int(item["product_id"])
             variant_id = int(item["variant_id"])
             if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
+                skipped_no_stock += 1
                 continue
             image_ids = image_map.get(product_id) or (
                 [str(item.get("image_file_id") or "").strip()]
@@ -3073,7 +3078,29 @@ def get_campaign_studio_items(campaign_id):
                 missing_images += 1
                 continue
 
+            matching_rules = []
+            for candidate_rule in rules:
+                candidate_scope = candidate_rule.get("scope")
+                candidate_targets = set(candidate_rule.get("target_ids") or [])
+                if (
+                    candidate_scope == "product" and product_id in candidate_targets
+                ) or (
+                    candidate_scope == "variant" and variant_id in candidate_targets
+                ) or (
+                    candidate_scope == "category" and str(item.get("category") or "other") in candidate_targets
+                ):
+                    matching_rules.append(candidate_rule)
+            if not matching_rules:
+                skipped_no_matching_rule += 1
+                continue
+
             cost = _discount_cost_for_variant(con, variant_id, item.get("cost_price"))
+            if cost is None:
+                # Unknown acquisition cost must never be treated as zero-cost:
+                # doing so would make the profit guard silently suppress the offer.
+                skipped_missing_cost += 1
+                continue
+
             engine_item = {
                 "product_id": product_id,
                 "variant_id": variant_id,
@@ -3119,6 +3146,7 @@ def get_campaign_studio_items(campaign_id):
                     best_code = code
 
             if not best_quote or int(best_quote.get("item_discount") or 0) <= 0:
+                skipped_profit_floor += 1
                 continue
 
             applied_ids = {
@@ -3221,6 +3249,13 @@ def get_campaign_studio_items(campaign_id):
             "campaign": campaign,
             "items": items,
             "missing_images": missing_images,
+            "diagnostics": {
+                "no_stock": skipped_no_stock,
+                "missing_cost": skipped_missing_cost,
+                "no_matching_rule": skipped_no_matching_rule,
+                "profit_floor": skipped_profit_floor,
+                "missing_images": missing_images,
+            },
             "non_product_rules": non_product_rules,
             "usage": usage,
             "publishable": bool(publishable),
