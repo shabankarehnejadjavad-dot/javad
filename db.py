@@ -3005,14 +3005,28 @@ def get_campaign_studio_items(campaign_id):
             rule["min_quantity"] = 0
             rule["allow_stacking"] = bool(rule.get("allow_stacking") and campaign.get("allow_stacking"))
             rule["requires_code"] = bool(rule.get("requires_code"))
+            rule["studio_min_order_amount"] = int(rule.get("min_order_amount") or 0)
+            rule["studio_min_quantity"] = int(rule.get("min_quantity") or 0)
+            rule["studio_new_customer_only"] = bool(rule.get("new_customer_only"))
             if rule["requires_code"]:
                 code_rows = con.execute(
                     "SELECT * FROM discount_codes WHERE campaign_id=? AND rule_id=? AND status='active' ORDER BY id",
                     (campaign_id, int(rule["id"]))
                 ).fetchall()
-                if not code_rows:
+                usable_codes = []
+                for code_row in code_rows:
+                    code_data = dict(code_row)
+                    used_count = int(con.execute(
+                        "SELECT COUNT(*) FROM discount_redemptions WHERE code_id=? AND status IN ('reserved','consumed')",
+                        (int(code_data["id"]),)
+                    ).fetchone()[0])
+                    cap = int(code_data.get("max_uses") or 0)
+                    if cap and used_count >= cap:
+                        continue
+                    usable_codes.append(code_data)
+                if not usable_codes:
                     continue
-                code_by_rule[int(rule["id"])] = [dict(x) for x in code_rows]
+                code_by_rule[int(rule["id"])] = usable_codes
             else:
                 code_by_rule[int(rule["id"])] = []
             rules.append(rule)
@@ -3111,19 +3125,46 @@ def get_campaign_studio_items(campaign_id):
             applied_rules = [r for r in rules if int(r["id"]) in applied_ids]
             conditions = []
             for rule in applied_rules:
-                minimum = int(rule.get("min_order_amount") or 0)
-                quantity = int(rule.get("min_quantity") or 0)
+                minimum = int(rule.get("studio_min_order_amount") or 0)
+                quantity = int(rule.get("studio_min_quantity") or 0)
                 if minimum:
                     conditions.append("حداقل مبلغ سبد: {:,} تومان".format(minimum))
                 if quantity:
                     conditions.append("حداقل تعداد: {}".format(quantity))
-                if rule.get("new_customer_only"):
+                if rule.get("studio_new_customer_only"):
                     conditions.append("ویژه مشتریان جدید")
             old_price = int(item.get("price") or 0)
             discount_amount = int(best_quote["item_discount"])
             new_price = max(0, old_price - discount_amount)
             discount_percent = int(round(discount_amount * 100 / old_price)) if old_price else 0
             code_required = any(r.get("requires_code") for r in applied_rules)
+            code_publishable = True
+            if code_required and best_code:
+                for rule in applied_rules:
+                    if not rule.get("requires_code"):
+                        continue
+                    matched_code = next((
+                        c for c in code_by_rule.get(int(rule["id"]), [])
+                        if str(c.get("normalized_code") or c.get("code") or "") == best_code
+                    ), None)
+                    if not matched_code:
+                        code_publishable = False
+                        continue
+                    code_start = str(matched_code.get("starts_at") or "")
+                    code_end = str(matched_code.get("ends_at") or "")
+                    try:
+                        parsed_start = datetime.fromisoformat(code_start.replace("Z", "+00:00")) if code_start else None
+                        parsed_end = datetime.fromisoformat(code_end.replace("Z", "+00:00")) if code_end else None
+                        if parsed_start and parsed_start.tzinfo is None:
+                            parsed_start = parsed_start.replace(tzinfo=timezone.utc)
+                        if parsed_end and parsed_end.tzinfo is None:
+                            parsed_end = parsed_end.replace(tzinfo=timezone.utc)
+                        if parsed_start and current < parsed_start:
+                            code_publishable = False
+                        if parsed_end and current >= parsed_end:
+                            code_publishable = False
+                    except (TypeError, ValueError):
+                        code_publishable = False
 
             items.append({
                 "product_id": product_id,
@@ -3137,6 +3178,7 @@ def get_campaign_studio_items(campaign_id):
                 "discount_percent": discount_percent,
                 "image_file_ids": image_ids,
                 "code": best_code if code_required else "",
+                "code_publishable": bool(code_publishable),
                 "conditions": list(dict.fromkeys(conditions)),
                 "rule_titles": [str(r.get("title") or "") for r in applied_rules],
             })
