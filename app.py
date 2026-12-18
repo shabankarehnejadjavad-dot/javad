@@ -1279,7 +1279,7 @@ def verify_admin_hash(pin, stored_hash):
 def show_products(chat):
     products = db.list_products(active_only=True)[:2]
 
-    rows = []
+    rows = [[{"text": "📭 گزارش تنوع‌های ناموجود", "callback_data": "admin_out_stock:0"}]]
 
     for product in products:
         category = product_category(product)
@@ -2577,6 +2577,56 @@ def verify_pin(user, chat, text):
 # ==================================================
 # مدیریت محصولات
 # ==================================================
+
+def show_admin_out_of_stock_variants(chat, page=0):
+    """Show active product variants with zero effective stock."""
+    page = max(0, int(page or 0))
+    page_size = 8
+    report = db.get_out_of_stock_variants(page=page, page_size=page_size)
+    items = report["items"]
+    total = report["total"]
+    pages = report["pages"]
+
+    if total <= 0:
+        send(
+            chat,
+            "✅ هیچ تنوع فعالِ بدون موجودی پیدا نشد.\n\n"
+            "همه تنوع‌های فعال محصولات، موجودی قابل فروش دارند.",
+            inline([[{"text": "🔙 بازگشت به مدیریت محصولات", "callback_data": "admin_products"}]])
+        )
+        return
+
+    rows = []
+    for item in items:
+        title = str(item.get("product_title") or "محصول")[:24]
+        variant = str(item.get("variant_title") or "تنوع")[:20]
+        rows.append([{
+            "text": f"📦 {title} | {variant} · #{item['variant_id']}",
+            "callback_data": f"admin_variant:{item['variant_id']}"
+        }])
+
+    nav = []
+    if page > 0:
+        nav.append({"text": "⬅️ قبلی", "callback_data": f"admin_out_stock:{page - 1}"})
+    if page + 1 < pages:
+        nav.append({"text": "بعدی ➡️", "callback_data": f"admin_out_stock:{page + 1}"})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "🔄 تازه‌سازی گزارش", "callback_data": f"admin_out_stock:{page}"}])
+    rows.append([{"text": "🔙 بازگشت به مدیریت محصولات", "callback_data": "admin_products"}])
+
+    start = page * page_size + 1
+    end = min(start + len(items) - 1, total)
+    send(
+        chat,
+        "📭 گزارش تنوع‌های ناموجود\n\n"
+        f"تعداد تنوع‌های فعال بدون موجودی: {total}\n"
+        f"نمایش {start} تا {end} از {total}\n\n"
+        "برای اصلاح، روی هر تنوع بزن؛ سپس «تغییر موجودی» را انتخاب کن. "
+        "این گزارش فقط موارد را شناسایی می‌کند و موجودی را خودکار تغییر نمی‌دهد.",
+        inline(rows)
+    )
+
 
 def show_admin_products(chat):
     products = db.list_products(active_only=False)
@@ -5594,6 +5644,7 @@ def process_callback(callback):
         "admin_home",
         "admin_guide:",
         "admin_products",
+        "admin_out_stock:",
         "admin_product:",
         "publish_product:",
         "admin_variant:",
@@ -5672,6 +5723,11 @@ def process_callback(callback):
             "پنل مدیریت:",
             admin_home()
         )
+        return
+
+    if data.startswith("admin_out_stock:"):
+        page = safe_int(data.split(":", 1)[1], 0)
+        show_admin_out_of_stock_variants(chat, page)
         return
 
     if data == "admin_products":
