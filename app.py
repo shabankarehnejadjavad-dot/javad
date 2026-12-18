@@ -823,7 +823,22 @@ def show_cart(user, chat):
         )
 
     lines.append(f"\nمبلغ کالاها: {money(total)}")
-
+    try:
+        quote = db.preview_cart_discount(user)
+        if quote:
+            if quote["item_discount"]:
+                lines.append(f"تخفیف کالا: {money(quote['item_discount'])}")
+            if quote["cart_discount"]:
+                lines.append(f"تخفیف سبد: {money(quote['cart_discount'])}")
+            if quote["discount_total"]:
+                lines.append(f"مجموع تخفیف: {money(quote['discount_total'])}")
+            if quote.get("code"):
+                lines.append(f"کد تخفیف: {quote['code']}")
+            lines.append(f"مبلغ کالاها پس از تخفیف: {money(quote['payable_subtotal'])}")
+    except ValueError as exc:
+        lines.append(f"\n⚠️ کد تخفیف: {exc}")
+    except Exception:
+        log.exception("Cart discount preview failed")
     send(chat, "\n".join(lines), cart_menu())
 
 
@@ -898,6 +913,24 @@ def process_customer_state(user, chat, message):
 
     if not state:
         return False
+
+    if state == "discount_code_input":
+        if text.lower() == "/cancel":
+            clear_state(user)
+            show_cart(user, chat)
+            return True
+        try:
+            db.set_cart_discount_code(user, text)
+            quote = db.preview_cart_discount(user)
+            if not quote or not quote.get("code"):
+                raise ValueError("کد برای سبد فعلی قابل استفاده نیست.")
+            clear_state(user)
+            send(chat, f"کد تخفیف ثبت شد. مجموع تخفیف: {money(quote['discount_total'])}")
+            show_cart(user, chat)
+        except Exception as exc:
+            db.remove_cart_discount_code(user)
+            send(chat, f"کد تخفیف اعمال نشد: {exc} برای تلاش دوباره کد را بفرست یا /cancel را ارسال کن.")
+        return True
 
     if state == "receipt":
         send(chat, "برای این مرحله باید تصویر رسید پرداخت را ارسال کنید.")
@@ -3775,6 +3808,16 @@ def process_callback(callback):
             log.exception("Add to cart failed")
             send(chat, "افزودن به سبد خرید ناموفق بود.")
 
+        return
+
+    if data == "discount_code":
+        db.set_state(user, "discount_code_input", {})
+        send(chat, "کد تخفیف را ارسال کن. برای لغو /cancel را بفرست.")
+        return
+    if data == "discount_remove":
+        db.remove_cart_discount_code(user)
+        send(chat, "کد تخفیف از سبد حذف شد.")
+        show_cart(user, chat)
         return
 
     if data == "checkout":
