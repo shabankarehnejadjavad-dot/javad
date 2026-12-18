@@ -377,6 +377,22 @@ def init_db():
           max_uses INTEGER NOT NULL DEFAULT 0, max_uses_per_customer INTEGER NOT NULL DEFAULT 0,
           created_at TEXT DEFAULT '', updated_at TEXT DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS campaign_studio_queue (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          campaign_id INTEGER NOT NULL,
+          product_id INTEGER NOT NULL,
+          variant_id INTEGER NOT NULL,
+          item_json TEXT NOT NULL DEFAULT '{}',
+          image_file_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'ready' CHECK(status IN ('ready','published')),
+          published_at TEXT DEFAULT '',
+          created_at TEXT DEFAULT '',
+          updated_at TEXT DEFAULT '',
+          UNIQUE(campaign_id, variant_id),
+          FOREIGN KEY(campaign_id) REFERENCES discount_campaigns(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_campaign_studio_queue_status
+          ON campaign_studio_queue(campaign_id,status,id);
         CREATE TABLE IF NOT EXISTS discount_rules (
           id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL,
           title TEXT NOT NULL, discount_type TEXT NOT NULL CHECK(discount_type IN ('percent','fixed')),
@@ -3335,3 +3351,102 @@ def get_campaign_studio_items(campaign_id):
             "usage": usage,
             "publishable": bool(publishable),
         }
+
+
+# =========================================================
+# صف دائمی محتوای استودیو کمپین
+# =========================================================
+
+def save_campaign_studio_asset(campaign_id, item, image_file_id):
+    campaign_id = int(campaign_id)
+    image_file_id = str(image_file_id or "").strip()
+    if not image_file_id or not isinstance(item, dict):
+        raise ValueError("اطلاعات تصویر یا محصول معتبر نیست.")
+    product_id = int(item.get("product_id") or 0)
+    variant_id = int(item.get("variant_id") or 0)
+    if not product_id or not variant_id:
+        raise ValueError("شناسه محصول یا تنوع معتبر نیست.")
+    serialized = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+    timestamp = now()
+    with connect() as con:
+        cursor = con.execute("""
+            INSERT INTO campaign_studio_queue(
+                campaign_id,product_id,variant_id,item_json,image_file_id,
+                status,created_at,updated_at
+            ) VALUES(?,?,?,?,?,'ready',?,?)
+            ON CONFLICT(campaign_id,variant_id) DO UPDATE SET
+                product_id=excluded.product_id,
+                item_json=excluded.item_json,
+                image_file_id=excluded.image_file_id,
+                status='ready',
+                published_at='',
+                updated_at=excluded.updated_at
+            WHERE campaign_studio_queue.status != 'published'
+        """, (campaign_id,product_id,variant_id,serialized,image_file_id,timestamp,timestamp))
+        return cursor.rowcount > 0
+
+
+def get_campaign_studio_asset(campaign_id, variant_id):
+    with connect() as con:
+        row = con.execute(
+            "SELECT * FROM campaign_studio_queue WHERE campaign_id=? AND variant_id=?",
+            (int(campaign_id),int(variant_id))
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        try:
+            result["item"] = json.loads(result.get("item_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            result["item"] = {}
+        return result
+
+
+def list_campaign_studio_queue(campaign_id=None, status=None, limit=50, offset=0):
+    clauses, params = [], []
+    if campaign_id is not None:
+        clauses.append("q.campaign_id=?")
+        params.append(int(campaign_id))
+    if status:
+        clauses.append("q.status=?")
+        params.append(str(status))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.extend([max(1,min(int(limit),100)),max(0,int(offset))])
+    with connect() as con:
+        rows = con.execute("""
+            SELECT q.*, c.title AS campaign_title
+            FROM campaign_studio_queue q
+            JOIN discount_campaigns c ON c.id=q.campaign_id
+        """ + where + " ORDER BY CASE q.status WHEN 'ready' THEN 0 ELSE 1 END,q.created_at DESC,q.id DESC LIMIT ? OFFSET ?", params).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["item"] = json.loads(item.get("item_json") or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                item["item"] = {}
+            result.append(item)
+        return result
+
+
+def count_campaign_studio_queue(campaign_id=None, status=None):
+    clauses, params = [], []
+    if campaign_id is not None:
+        clauses.append("campaign_id=?")
+        params.append(int(campaign_id))
+    if status:
+        clauses.append("status=?")
+        params.append(str(status))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    with connect() as con:
+        return int(con.execute("SELECT COUNT(*) FROM campaign_studio_queue" + where, params).fetchone()[0])
+
+
+def mark_campaign_studio_asset_published(queue_id):
+    with connect() as con:
+        cursor = con.execute("""
+            UPDATE campaign_studio_queue
+            SET status='published',published_at=?,updated_at=?
+            WHERE id=? AND status='ready'
+        """, (now(),now(),int(queue_id)))
+        return cursor.rowcount > 0
