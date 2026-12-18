@@ -661,7 +661,7 @@ def show_campaign_studio_queue(chat, page=0):
         item = entry.get("item") or {}
         status_label = "🟡 آماده" if entry.get("status") == "ready" else "✅ منتشرشده"
         lines.append(
-            f"#{entry['id']} | {entry.get('campaign_title') or 'کمپین'}\\n"
+            f"#{entry['id']} | {entry.get('campaign_title') or 'کمپین'}\n"
             f"{item.get('product_title') or 'محصول'} | {item.get('variant_title') or 'تنوع'} | {status_label}"
         )
     if ready:
@@ -677,8 +677,8 @@ def show_campaign_studio_queue(chat, page=0):
     if not entries:
         lines.append("هنوز تصویری در صف ذخیره نشده است.")
     else:
-        lines.append(f"\\nصفحه {page+1} از {total_pages}")
-    send(chat, "\\n".join(lines), inline(rows))
+        lines.append(f"\nصفحه {page+1} از {total_pages}")
+    send(chat, "\n".join(lines), inline(rows))
 
 
 def publish_campaign_studio_queue(user, chat):
@@ -714,7 +714,7 @@ def publish_campaign_studio_queue(user, chat):
         except Exception:
             failed += 1
             log.exception("Campaign queue publication failed: %s", entry.get("id"))
-    send(chat, "📣 نتیجه انتشار صف جشنواره\\n\\n" + f"✅ منتشرشده: {success}\\n⏭ ردشده به‌دلیل نامعتبر بودن کمپین/محصول: {skipped}\\n❌ ناموفق: {failed}",
+    send(chat, "📣 نتیجه انتشار صف جشنواره\n\n" + f"✅ منتشرشده: {success}\n⏭ ردشده به‌دلیل نامعتبر بودن کمپین/محصول: {skipped}\n❌ ناموفق: {failed}",
          inline([[{"text": "🗂 بازگشت به صف انتشار", "callback_data": "campaign_studio_queue"}]]))
 
 
