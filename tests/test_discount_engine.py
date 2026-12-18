@@ -99,6 +99,35 @@ class DiscountEngineTests(unittest.TestCase):
         )
         self.assertEqual(quote["discount_total"], 100_000)
 
+    def test_shipping_rule_respects_minimum_order(self):
+        shipping = self.rule(
+            id=5, scope="shipping", discount_type="percent",
+            discount_value=10000, min_order_amount=2_000_000,
+        )
+        quote = engine.calculate(
+            [self.item()], [shipping], shipping_cost=30_000, now=NOW
+        )
+        self.assertEqual(quote["shipping_discount"], 0)
+
+    def test_shipping_rule_respects_new_customer_restriction(self):
+        shipping = self.rule(
+            id=6, scope="shipping", discount_type="percent",
+            discount_value=10000, new_customer_only=True,
+        )
+        quote = engine.calculate(
+            [self.item()], [shipping], shipping_cost=30_000,
+            customer={"has_paid_order": True}, now=NOW
+        )
+        self.assertEqual(quote["shipping_discount"], 0)
+
+    def test_cart_discount_is_blocked_when_any_item_cost_is_unknown(self):
+        items = [self.item(), self.item(cost=None, price=500_000)]
+        cart_rule = self.rule(
+            scope="cart", discount_value=1000, target_ids=[]
+        )
+        quote = engine.calculate(items, [cart_rule], now=NOW)
+        self.assertEqual(quote["cart_discount"], 0)
+
     def test_normalizes_persian_digits_and_spacing(self):
         self.assertEqual(engine.normalize_code(" YALDA ۱۲۳ "), "YALDA123")
 
