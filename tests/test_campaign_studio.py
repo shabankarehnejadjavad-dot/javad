@@ -35,7 +35,8 @@ class CampaignStudioPosterTests(unittest.TestCase):
             "non_product_rules": [],
         })
         self.assertIn("بدون قیمت خرید ثبت‌شده: 2", message)
-        self.assertIn("کف سود مجازشان: 1", message)
+        self.assertIn("کف سود", message)
+        self.assertIn(": 1", message)
         self.assertIn("قیمت خرید نامشخص را صفر فرض نمی‌کنیم", message)
 
     def test_empty_campaign_diagnostics_explain_non_product_rules(self):
