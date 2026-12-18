@@ -52,6 +52,16 @@ class DiscountEngineTests(unittest.TestCase):
         quote = engine.calculate([self.item()], [rule], now=NOW)
         self.assertEqual(quote["discount_total"], 0)
 
+    def test_naive_iso_campaign_dates_are_treated_as_utc(self):
+        rule = self.rule(starts_at="2026-12-18T11:59:59")
+        quote = engine.calculate([self.item()], [rule], now=NOW)
+        self.assertGreater(quote["discount_total"], 0)
+
+    def test_date_only_end_is_treated_as_utc_midnight(self):
+        rule = self.rule(ends_at="2026-12-18")
+        quote = engine.calculate([self.item()], [rule], now=NOW)
+        self.assertEqual(quote["discount_total"], 0)
+
     def test_new_customer_only_checks_paid_order_flag(self):
         rule = self.rule(new_customer_only=True)
         quote = engine.calculate([self.item()], [rule], customer={"has_paid_order": True}, now=NOW)
