@@ -634,7 +634,11 @@ def send_campaign_studio_preview(user, chat, payload):
             preview_rows.append([{"text": "📣 انتشار در کانال", "callback_data": "campaign_studio_publish"}])
         preview_rows.append([{"text": "🔄 تعویض تصویر", "callback_data": "campaign_studio_image"}])
         preview_rows.append([{"text": "🏁 پایان", "callback_data": "campaign_studio_close"}])
-        api.send_photo(chat, image_id, caption=preview_caption, keyboard=inline(preview_rows))
+        try:
+            api.send_photo(chat, image_id, caption=preview_caption, keyboard=inline(preview_rows))
+        except Exception:
+            log.exception("Campaign image preview failed")
+            send(chat, "نمایش تصویر ناموفق بود؛ دوباره تصویر را ارسال کن.")
 
 
 def campaign_studio_caption(campaign, item, index, total, publishable):
@@ -4755,9 +4759,16 @@ def process_callback(callback):
             return
         db.set_state(user, "admin_campaign_studio", payload)
         if publish_campaign_studio_item(user, chat, payload):
-            payload["custom_image_file_id"] = ""
-            db.set_state(user, "admin_campaign_studio", payload)
-            send_campaign_studio_preview(user, chat, payload)
+            latest = db.get_campaign_studio_items(payload.get("campaign_id")) or {}
+            next_index = int(payload.get("index", 0)) + 1
+            if next_index < len(latest.get("items") or []):
+                payload["index"] = next_index
+                payload["custom_image_file_id"] = ""
+                db.set_state(user, "admin_campaign_studio", payload)
+                send_campaign_studio_preview(user, chat, payload)
+            else:
+                clear_state(user)
+                send(chat, "🏁 همه محصولات این کمپین منتشر شدند.", inline([[{"text": "بازگشت به استودیو", "callback_data": "campaign_studio_home"}]]))
         return
 
     if data == "campaign_studio_publish_cancel":
