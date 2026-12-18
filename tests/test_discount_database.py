@@ -204,6 +204,23 @@ class DiscountDatabaseTests(unittest.TestCase):
         self.assertEqual(row["orders_count"], 1)
         self.assertEqual(row["discount_amount"], 100_000)
 
+    def test_coupon_stacks_with_an_automatic_campaign_and_reserves_both(self):
+        campaign = db.create_discount_campaign("کمپین خودکار دوم", allow_stacking=True)
+        db.set_discount_campaign_status(campaign, "active")
+        db.create_discount_rule(
+            campaign, "تخفیف خودکار", "percent", 500, "variant",
+            allow_stacking=True, targets=[("variant", self.variant_id)]
+        )
+        order_id = self.create_order()
+        order = db.get_order(order_id)
+        self.assertEqual(order["discount_total"], 150_000)
+        with db.connect() as con:
+            count = con.execute(
+                "SELECT COUNT(*) FROM campaign_redemptions WHERE order_id=?",
+                (order_id,),
+            ).fetchone()[0]
+        self.assertEqual(count, 2)
+
     def test_code_rejects_rule_from_another_campaign(self):
         other_campaign = db.create_discount_campaign("کمپین دیگر")
         with self.assertRaises(ValueError):
