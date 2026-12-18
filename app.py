@@ -2075,6 +2075,11 @@ def show_admin_product(chat, product_id):
         "callback_data": f"edit_product_attrs:{product_id}"
     }])
 
+    menu_rows.insert(2, [{
+        "text": "🛡 کف سود این محصول",
+        "callback_data": f"product_profit:{product_id}"
+    }])
+
     send(chat, text, menu)
 
 
@@ -2322,6 +2327,23 @@ def process_admin_state(user, chat, text, state, payload):
         send(chat, "نشست مدیریت منقضی شده است.")
         return True
 
+
+    if state == "admin_product_profit_floor":
+        try:
+            parts=[x.strip() for x in text.split("|")]
+            if len(parts)!=2:
+                raise ValueError("قالب باید حداقل سود مبلغی|حاشیه سود درصد باشد.")
+            amount=int(normalize_digits(parts[0]))
+            margin_percent=float(normalize_digits(parts[1]))
+            if amount<0 or margin_percent<0 or margin_percent>=100:
+                raise ValueError("مقادیر خارج از محدوده‌اند.")
+            db.set_product_profit_floor(payload["product_id"],amount,int(round(margin_percent*100)))
+            db.admin_log(user,"product_profit_floor",f"product_id={payload['product_id']};min_profit_amount={amount};min_margin_bps={int(round(margin_percent*100))}")
+            clear_state(user)
+            send(chat,"کف سود اختصاصی محصول ذخیره شد.",admin_home())
+        except Exception as exc:
+            send(chat,f"تنظیم کف سود محصول ناموفق بود: {exc}")
+        return True
 
     if state == "admin_discount_profit_settings":
         try:
@@ -4188,6 +4210,15 @@ def process_callback(callback):
 
     if data == "admin_products":
         show_admin_products(chat)
+        return
+
+    if data.startswith("product_profit:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        product_id=safe_int(data.split(":",1)[1])
+        set_admin_state(user,"admin_product_profit_floor",{"product_id":product_id})
+        send(chat,"کف سود اختصاصی محصول را با قالب حداقل_سود_تومان|حاشیه_سود_درصد وارد کن. برای حذف محدودیت اختصاصی، 0|0 بفرست.")
         return
 
     if data.startswith("admin_product:"):
