@@ -3063,7 +3063,7 @@ def get_missing_cost_variants(page=0, page_size=8):
 
 
 def get_campaign_studio_items(campaign_id):
-    """Return profit-safe, item-level offers for one campaign and poster metadata."""
+    """Return item-level campaign offers, preserving profit floors when cost is known."""
     campaign_id = int(campaign_id)
     with connect() as con:
         campaign_row = con.execute(
@@ -3159,7 +3159,7 @@ def get_campaign_studio_items(campaign_id):
         items = []
         missing_images = 0
         skipped_no_stock = 0
-        skipped_missing_cost = 0
+        unknown_cost_count = 0
         skipped_profit_floor = 0
         for row in product_rows:
             item = dict(row)
@@ -3183,19 +3183,17 @@ def get_campaign_studio_items(campaign_id):
             if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
                 skipped_no_stock += 1
                 continue
+            cost = _discount_cost_for_variant(con, variant_id, item.get("cost_price"))
+            cost_unknown = cost is None
+            if cost_unknown:
+                unknown_cost_count += 1
+
             image_ids = image_map.get(product_id) or (
                 [str(item.get("image_file_id") or "").strip()]
                 if str(item.get("image_file_id") or "").strip() else []
             )
             if not image_ids:
                 missing_images += 1
-                continue
-
-            cost = _discount_cost_for_variant(con, variant_id, item.get("cost_price"))
-            if cost is None:
-                # Unknown acquisition cost must never be treated as zero-cost:
-                # doing so would make the profit guard silently suppress the offer.
-                skipped_missing_cost += 1
                 continue
 
             engine_item = {
@@ -3304,6 +3302,7 @@ def get_campaign_studio_items(campaign_id):
                 "new_price": new_price,
                 "discount_amount": discount_amount,
                 "discount_percent": discount_percent,
+                "cost_unknown": bool(cost_unknown),
                 "image_file_ids": image_ids,
                 "code": best_code if code_required else "",
                 "code_publishable": bool(code_publishable),
@@ -3348,7 +3347,7 @@ def get_campaign_studio_items(campaign_id):
             "missing_images": missing_images,
             "diagnostics": {
                 "no_stock": skipped_no_stock,
-                "missing_cost": skipped_missing_cost,
+                "unknown_cost": unknown_cost_count,
                 "profit_floor": skipped_profit_floor,
                 "missing_images": missing_images,
             },
