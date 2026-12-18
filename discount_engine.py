@@ -97,6 +97,16 @@ def _profit_safe_amount(item: dict, proposed: int, settings: dict) -> int:
     return min(proposed, max(0, price - floor_price))
 
 
+def _cart_profit_room(items: list[dict], item_discounts: list[int], settings: dict) -> int:
+    room = 0
+    for index, item in enumerate(items):
+        quantity = max(0, _int(item.get("quantity")))
+        unit = max(0, _int(item.get("unit_price", item.get("price"))))
+        already = item_discounts[index] // quantity if quantity else 0
+        room += _profit_safe_amount(item, max(0, unit - already), settings) * quantity
+    return room
+
+
 def _apply_item_rule(rule: dict, items: list[dict], eligible: list[int], settings: dict) -> tuple[list[int], int]:
     discounts = [0] * len(items)
     if rule.get("scope") == "cart":
@@ -189,7 +199,7 @@ def calculate(items: list[dict], rules: list[dict], shipping_cost: int = 0,
                 item_discounts = [max(a, b) for a, b in zip(item_discounts, candidate["item_discounts"])]
         # Cart discount is allocated proportionally only after item discounts.
         remaining = max(0, subtotal - sum(item_discounts))
-        cart_discount = min(cart_discount, remaining)
+        cart_discount = min(cart_discount, remaining, _cart_profit_room(items, item_discounts, settings))
         saving = sum(item_discounts) + cart_discount + shipping_discount
         priority = sum(_int(c["rule"].get("priority")) for c in option)
         score = (saving, priority, -len(option))
@@ -214,7 +224,7 @@ def calculate(items: list[dict], rules: list[dict], shipping_cost: int = 0,
             "amount": candidate["amount"],
         })
     item_discount_total = sum(item_discounts)
-    cart_discount = min(cart_discount, max(0, subtotal - item_discount_total))
+    cart_discount = min(cart_discount, max(0, subtotal - item_discount_total), _cart_profit_room(items, item_discounts, settings))
     payable_items = max(0, subtotal - item_discount_total - cart_discount)
     shipping_discount = min(max(0, _int(shipping_cost)), shipping_discount)
     shipping_after = max(0, _int(shipping_cost) - shipping_discount)
