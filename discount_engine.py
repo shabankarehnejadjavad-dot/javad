@@ -48,11 +48,27 @@ def _in_window(rule: dict, now: datetime) -> bool:
     start = rule.get("starts_at")
     end = rule.get("ends_at")
     try:
-        if start and now < datetime.fromisoformat(str(start).replace("Z", "+00:00")):
+        # Stored campaign/code timestamps are UTC. Treat legacy naive ISO values
+        # as UTC too, rather than comparing naive and aware datetimes.
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        parsed_start = (
+            datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+            if start else None
+        )
+        parsed_end = (
+            datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+            if end else None
+        )
+        if parsed_start and parsed_start.tzinfo is None:
+            parsed_start = parsed_start.replace(tzinfo=timezone.utc)
+        if parsed_end and parsed_end.tzinfo is None:
+            parsed_end = parsed_end.replace(tzinfo=timezone.utc)
+        if parsed_start and now < parsed_start:
             return False
-        if end and now >= datetime.fromisoformat(str(end).replace("Z", "+00:00")):
+        if parsed_end and now >= parsed_end:
             return False
-    except ValueError:
+    except (TypeError, ValueError):
         return False
     return True
 
