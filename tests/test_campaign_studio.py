@@ -31,7 +31,6 @@ class CampaignStudioPosterTests(unittest.TestCase):
                 "profit_floor": 1,
                 "missing_images": 3,
                 "no_stock": 0,
-                "no_matching_rule": 0,
             },
             "non_product_rules": [],
         })
