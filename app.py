@@ -550,27 +550,6 @@ def show_campaign_studio_campaigns(chat, page=0):
     send(chat, "\n".join(lines), inline(rows))
 
 
-def campaign_studio_caption(campaign, item, index, total, publishable):
-    lines = [
-        f"🎨 پیش‌نمایش کمپین: {campaign.get('title') or 'کمپین'}",
-        f"محصول: {item['product_title']}",
-        f"تنوع: {item['variant_title']}",
-        f"قیمت قبلی: {money(item['old_price'])}",
-        f"قیمت کمپین: {money(item['new_price'])}",
-        f"میزان تخفیف: {money(item['discount_amount'])}"
-    ]
-    if item.get("cost_unknown"):
-        lines.append("⚠️ قیمت خرید ثبت نشده است؛ تخفیف از قیمت فروش محاسبه شده و سود قابل تضمین نیست.")
-    if item.get("code"):
-        lines.append(f"کد تخفیف: {item['code']}")
-    if item.get("conditions"):
-        lines.append("شرایط: " + " | ".join(item["conditions"]))
-    lines.append(f"\nطرح {index+1} از {total}")
-    if not publishable:
-        lines.append("⚠️ این کمپین در حال حاضر قابل انتشار نیست؛ تصویر فقط پیش‌نمایش است.")
-    return "\n".join(lines)[:1000]
-
-
 def send_campaign_studio_preview(user, chat, payload):
     result = db.get_campaign_studio_items(payload.get("campaign_id"))
     if not result:

@@ -13,7 +13,6 @@ def format_empty_campaign_diagnostics(result: dict) -> str:
     labels = (
         ("unknown_cost", "تنوع‌های دارای سود نامشخص (قیمت خرید ثبت نشده)"),
         ("profit_floor", "تنوع‌هایی که تخفیف از کف سود مجازشان عبور می‌کند"),
-        ("missing_images", "تنوع‌های بدون تصویر محصول"),
         ("no_stock", "تنوع‌های بدون موجودی"),
     )
     has_detail = False
