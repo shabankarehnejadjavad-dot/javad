@@ -5,7 +5,7 @@ import discount_engine
 import time
 from pathlib import Path
 from contextlib import contextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, timedelta
 
 
 DB = Path(__file__).parent / "data" / "store.db"
