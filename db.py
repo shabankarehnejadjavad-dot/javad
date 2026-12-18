@@ -1671,7 +1671,7 @@ def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
             JOIN discount_campaigns c ON c.id=dc.campaign_id
             WHERE dc.normalized_code=?
         """, (code,)).fetchone()
-        if not code_record or code_record["status"] != "active" or code_record["rule_status"] != "active" or code_record["campaign_status"] != "active":
+        if not code_record or code_record["status"] != "active" or code_record["rule_status"] != "active" or code_record["campaign_status"] not in ("active", "scheduled"):
             raise ValueError("کد تخفیف معتبر یا فعال نیست.")
         used = con.execute(
             "SELECT COUNT(*) AS n FROM discount_redemptions WHERE code_id=? AND status IN ('reserved','consumed')",
@@ -2073,7 +2073,8 @@ def submit_receipt(
 
         if order["payment_status"] in (
             "approved",
-            "rejected"
+            "rejected",
+            "expired"
         ):
             return False
 
@@ -2709,6 +2710,14 @@ def create_discount_campaign(title, starts_at="", ends_at="", priority=0, allow_
     max_uses_per_customer = int(max_uses_per_customer)
     if max_uses < 0 or max_uses_per_customer < 0:
         raise ValueError("سقف استفاده کمپین نمی‌تواند منفی باشد.")
+    parsed_start = datetime.fromisoformat(str(starts_at).replace("Z", "+00:00")) if starts_at else None
+    parsed_end = datetime.fromisoformat(str(ends_at).replace("Z", "+00:00")) if ends_at else None
+    if parsed_start and parsed_start.tzinfo is None:
+        parsed_start = parsed_start.replace(tzinfo=timezone.utc)
+    if parsed_end and parsed_end.tzinfo is None:
+        parsed_end = parsed_end.replace(tzinfo=timezone.utc)
+    if parsed_start and parsed_end and parsed_end <= parsed_start:
+        raise ValueError("زمان پایان کمپین باید بعد از زمان شروع باشد.")
     with connect() as con:
         cur = con.execute("""
             INSERT INTO discount_campaigns(
@@ -2830,12 +2839,11 @@ def discount_report():
     with connect() as con:
         rows = con.execute("""
             SELECT c.id AS campaign_id,c.title,
-                   COUNT(DISTINCT od.order_id) AS orders_count,
-                   COALESCE(SUM(od.amount),0) AS discount_amount
+                   COUNT(DISTINCT CASE WHEN o.payment_status='approved' THEN od.order_id END) AS orders_count,
+                   COALESCE(SUM(CASE WHEN o.payment_status='approved' THEN od.amount ELSE 0 END),0) AS discount_amount
             FROM discount_campaigns c
             LEFT JOIN order_discounts od ON od.campaign_id=c.id
-            LEFT JOIN orders o ON o.id=od.order_id AND o.payment_status='approved'
-            WHERE o.id IS NOT NULL OR od.id IS NULL
+            LEFT JOIN orders o ON o.id=od.order_id
             GROUP BY c.id,c.title
             ORDER BY discount_amount DESC,c.id DESC
         """).fetchall()
