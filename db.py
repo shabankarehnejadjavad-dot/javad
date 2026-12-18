@@ -1401,6 +1401,7 @@ def cart(user_id):
                 c.quantity,
                 v.title AS variant_title,
                 v.price,
+                v.cost_price,
                 v.stock,
                 v.product_id,
                 p.title AS product_title,
