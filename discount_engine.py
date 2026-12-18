@@ -103,11 +103,19 @@ def _cart_profit_room(items: list[dict], item_discounts: list[int], settings: di
     room = 0
     for index, item in enumerate(items):
         quantity = max(0, _int(item.get("quantity")))
+        if not quantity or item.get("cost_price") is None:
+            continue
         unit = max(0, _int(item.get("unit_price", item.get("price"))))
-        already = item_discounts[index] // quantity if quantity else 0
-        room += _profit_safe_amount(item, max(0, unit - already), settings) * quantity
+        already = item_discounts[index] // quantity
+        cost = max(0, _int(item.get("cost_price")))
+        min_profit = max(_int(settings.get("min_profit_amount")), _int(item.get("min_profit_amount")))
+        min_margin = max(_int(settings.get("min_margin_bps")), _int(item.get("min_margin_bps")))
+        if min_margin >= 10000:
+            continue
+        floor_by_margin = (cost * 10000 + (10000 - min_margin) - 1) // (10000 - min_margin)
+        floor_price = max(cost + min_profit, floor_by_margin)
+        room += max(0, unit - already - floor_price) * quantity
     return room
-
 
 def _apply_item_rule(rule: dict, items: list[dict], eligible: list[int], settings: dict) -> tuple[list[int], int]:
     discounts = [0] * len(items)
