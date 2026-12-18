@@ -542,6 +542,8 @@ def show_campaign_studio_campaigns(chat, page=0):
         nav.append({"text": "بعدی ➡️", "callback_data": f"campaign_studio_page:{page+1}"})
     if nav:
         rows.append(nav)
+    ready_count = db.count_campaign_studio_queue(status="ready")
+    rows.append([{"text": f"🗂 صف انتشار ({ready_count} آماده)", "callback_data": "campaign_studio_queue"}])
     rows.append([{"text": "🔙 بازگشت به تخفیف‌ها", "callback_data": "discount_admin"}])
     if not campaigns:
         lines.append("هنوز کمپینی ثبت نشده است.")
@@ -568,6 +570,12 @@ def send_campaign_studio_preview(user, chat, payload):
     payload["index"] = index
     db.set_state(user, "admin_campaign_studio", payload)
     item = items[index]
+    saved_asset = db.get_campaign_studio_asset(payload.get("campaign_id"), item["variant_id"])
+    if saved_asset and saved_asset.get("status") == "ready" and not payload.get("custom_image_file_id"):
+        payload["custom_image_file_id"] = saved_asset.get("image_file_id") or ""
+    elif saved_asset and saved_asset.get("status") == "published":
+        payload["custom_image_file_id"] = ""
+    db.set_state(user, "admin_campaign_studio", payload)
     can_publish = bool(result.get("publishable") and item.get("code_publishable", True))
     lines = [
         f"🎯 {campaign.get('title') or 'جشنواره'}",
@@ -602,6 +610,7 @@ def send_campaign_studio_preview(user, chat, payload):
     if nav:
         rows.append(nav)
     rows.append([{"text": "📷 ارسال تصویر ساخته‌شده", "callback_data": "campaign_studio_image"}])
+    rows.append([{"text": "🗂 صف انتشار", "callback_data": "campaign_studio_queue"}])
     rows.append([{"text": "🏁 پایان", "callback_data": "campaign_studio_close"}])
     send(chat, "\n".join(lines)[:3800], inline(rows))
 
@@ -637,6 +646,78 @@ def campaign_studio_caption(campaign, item, index, total, publishable):
     return "\n".join(lines)[:1000]
 
 
+def show_campaign_studio_queue(chat, page=0):
+    page_size = 8
+    page = max(0, int(page))
+    total = db.count_campaign_studio_queue()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, total_pages - 1)
+    entries = db.list_campaign_studio_queue(limit=page_size, offset=page * page_size)
+    ready = db.count_campaign_studio_queue(status="ready")
+    published = db.count_campaign_studio_queue(status="published")
+    lines = ["🗂 صف دائمی انتشار جشنواره", "", f"آماده انتشار: {ready}", f"منتشرشده: {published}", ""]
+    rows = []
+    for entry in entries:
+        item = entry.get("item") or {}
+        status_label = "🟡 آماده" if entry.get("status") == "ready" else "✅ منتشرشده"
+        lines.append(
+            f"#{entry['id']} | {entry.get('campaign_title') or 'کمپین'}\n"
+            f"{item.get('product_title') or 'محصول'} | {item.get('variant_title') or 'تنوع'} | {status_label}"
+        )
+    if ready:
+        rows.append([{"text": f"📣 انتشار همه موارد آماده ({ready})", "callback_data": "campaign_studio_queue_publish_all"}])
+    nav = []
+    if page > 0:
+        nav.append({"text": "⬅️ قبلی", "callback_data": f"campaign_studio_queue_page:{page-1}"})
+    if page + 1 < total_pages:
+        nav.append({"text": "بعدی ➡️", "callback_data": f"campaign_studio_queue_page:{page+1}"})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "🔙 بازگشت به استودیو", "callback_data": "campaign_studio_home"}])
+    if not entries:
+        lines.append("هنوز تصویری در صف ذخیره نشده است.")
+    else:
+        lines.append(f"\nصفحه {page+1} از {total_pages}")
+    send(chat, "\n".join(lines), inline(rows))
+
+
+def publish_campaign_studio_queue(user, chat):
+    entries = db.list_campaign_studio_queue(status="ready", limit=100)
+    success = skipped = failed = 0
+    bot_username = str(getattr(config, "BOT_USERNAME", "")).strip().lstrip("@")
+    if not bot_username:
+        send(chat, "شناسه ربات فروشگاه تنظیم نشده است؛ انتشار انجام نشد.")
+        return
+    for entry in entries:
+        try:
+            campaign_id = int(entry["campaign_id"])
+            variant_id = int(entry["variant_id"])
+            current = db.get_campaign_studio_items(campaign_id)
+            if not current or not current.get("publishable"):
+                skipped += 1
+                continue
+            item = next((x for x in current.get("items", []) if int(x.get("variant_id", 0)) == variant_id), None)
+            if not item or not item.get("code_publishable", True):
+                skipped += 1
+                continue
+            image_id = str(entry.get("image_file_id") or "").strip()
+            if not image_id:
+                skipped += 1
+                continue
+            caption = campaign_studio_caption(current["campaign"], item, 0, len(current.get("items") or []), True)
+            product_url = f"https://ble.ir/{bot_username}?start=product_{int(item['product_id'])}"
+            keyboard = inline([[{"text": "🛒 مشاهده و خرید محصول", "url": product_url}]])
+            api.send_photo(config.CHANNEL_ID, image_id, caption=caption, keyboard=keyboard)
+            if db.mark_campaign_studio_asset_published(entry["id"]):
+                success += 1
+            db.admin_log(user, "campaign_studio_queue_publish", f"queue_id={entry['id']};campaign_id={campaign_id};variant_id={variant_id}")
+        except Exception:
+            failed += 1
+            log.exception("Campaign queue publication failed: %s", entry.get("id"))
+    send(chat, "📣 نتیجه انتشار صف جشنواره\n\n" + f"✅ منتشرشده: {success}\n⏭ ردشده به‌دلیل نامعتبر بودن کمپین/محصول: {skipped}\n❌ ناموفق: {failed}",
+         inline([[{"text": "🗂 بازگشت به صف انتشار", "callback_data": "campaign_studio_queue"}]]))
+
+
 def publish_campaign_studio_item(user, chat, payload):
     result = db.get_campaign_studio_items(payload.get("campaign_id"))
     if not result or not result.get("publishable"):
@@ -665,6 +746,9 @@ def publish_campaign_studio_item(user, chat, payload):
         product_url = f"https://ble.ir/{bot_username}?start=product_{int(item['product_id'])}"
         keyboard = inline([[{"text": "🛒 مشاهده و خرید محصول", "url": product_url}]])
         api.send_photo(config.CHANNEL_ID, image_id, caption=caption, keyboard=keyboard)
+        saved = db.get_campaign_studio_asset(payload.get("campaign_id"), item.get("variant_id"))
+        if saved:
+            db.mark_campaign_studio_asset_published(saved["id"])
         db.admin_log(
             user, "campaign_studio_publish",
             f"campaign_id={payload['campaign_id']};product_id={item['product_id']};variant_id={item['variant_id']}"
@@ -2072,9 +2156,18 @@ def process_photo(user, chat, message):
         if not file_id:
             send(chat, "شناسه تصویر معتبر نیست؛ دوباره ارسال کن.")
             return
+        current = db.get_campaign_studio_items(payload.get("campaign_id")) or {}
+        current_items = current.get("items") or []
+        index = max(0, min(int(payload.get("index", 0)), len(current_items) - 1)) if current_items else -1
+        if index < 0:
+            send(chat, "محصول انتخاب‌شده دیگر در کمپین موجود نیست.")
+            return
+        if not db.save_campaign_studio_asset(payload.get("campaign_id"), current_items[index], file_id):
+            send(chat, "این محصول قبلاً منتشر شده و تصویر آن در صف قابل جایگزینی نیست.")
+            return
         payload["custom_image_file_id"] = file_id
         db.set_state(user, "admin_campaign_studio", payload)
-        send(chat, "✅ تصویر دریافت شد. پیش‌نمایش و اطلاعات انتشار:")
+        send(chat, "✅ تصویر در صف دائمی جشنواره ذخیره شد. پیش‌نمایش و اطلاعات انتشار:")
         send_campaign_studio_preview(user, chat, payload)
         return
 
@@ -4758,6 +4851,55 @@ def process_callback(callback):
         if state == "admin_campaign_studio_publish_confirm":
             db.set_state(user, "admin_campaign_studio", payload)
             send_campaign_studio_preview(user, chat, payload)
+        return
+
+    if data == "campaign_studio_queue":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        clear_state(user)
+        show_campaign_studio_queue(chat)
+        return
+
+    if data.startswith("campaign_studio_queue_page:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_campaign_studio_queue(chat, safe_int(data.split(":", 1)[1], 0))
+        return
+
+    if data == "campaign_studio_queue_publish_all":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        ready = db.count_campaign_studio_queue(status="ready")
+        if not ready:
+            send(chat, "مورد آماده انتشاری وجود ندارد.")
+            return
+        db.set_state(user, "admin_campaign_studio_queue_confirm", {})
+        send(chat, f"آیا {ready} تصویر آماده را با اطلاعات فعلی کمپین‌ها در کانال منتشر می‌کنی؟ موارد نامعتبر رد می‌شوند.",
+             inline([[{"text": "✅ تأیید انتشار همه", "callback_data": "campaign_studio_queue_publish_confirm"}],
+                     [{"text": "↩️ انصراف", "callback_data": "campaign_studio_queue_publish_cancel"}]]))
+        return
+
+    if data == "campaign_studio_queue_publish_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, _ = state_payload(user)
+        if state != "admin_campaign_studio_queue_confirm":
+            send(chat, "تأیید انتشار منقضی شده است.")
+            return
+        clear_state(user)
+        publish_campaign_studio_queue(user, chat)
+        return
+
+    if data == "campaign_studio_queue_publish_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        clear_state(user)
+        show_campaign_studio_queue(chat)
         return
 
     if data == "campaign_studio_close":
