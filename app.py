@@ -144,6 +144,48 @@ def discount_rule_type_keyboard():
     ])
 
 
+def discount_quick_type_keyboard():
+    return inline([
+        [{"text": "📊 درصدی", "callback_data": "discount_quick_type:percent"},
+         {"text": "💵 مبلغ ثابت", "callback_data": "discount_quick_type:fixed"}],
+        [{"text": "❌ لغو", "callback_data": "discount_quick_cancel", "style": "danger"}]
+    ])
+
+
+def discount_quick_scope_keyboard():
+    return inline([
+        [{"text": "🛍 همه محصولات", "callback_data": "discount_quick_scope:all"}],
+        [{"text": "📦 محصول مشخص", "callback_data": "discount_quick_scope:product"}],
+        [{"text": "🗂 دسته‌بندی", "callback_data": "discount_quick_scope:category"}],
+        [{"text": "🛒 کل سبد خرید", "callback_data": "discount_quick_scope:cart"}],
+        [{"text": "🚚 هزینه ارسال", "callback_data": "discount_quick_scope:shipping"}],
+        [{"text": "❌ لغو", "callback_data": "discount_quick_cancel", "style": "danger"}]
+    ])
+
+
+def discount_quick_preview_text(payload):
+    kind = "درصدی" if payload.get("discount_type") == "percent" else "مبلغ ثابت"
+    amount = f"{float(payload['discount_value']) / 100:g}٪" if payload.get("discount_type") == "percent" else money(payload["discount_value"])
+    scopes = {"all": "همه محصولات", "cart": "کل سبد خرید", "shipping": "هزینه ارسال",
+              "product": "محصول مشخص", "category": "دسته‌بندی"}
+    if payload.get("quick_all_products"):
+        target_summary = f"تمام محصولات فعال ({len(payload.get('target_ids', []))} محصول)"
+    elif payload.get("scope") in ("product", "category"):
+        target_summary = discount_target_summary(payload)
+        if len(target_summary) > 700:
+            target_summary = target_summary[:697] + "..."
+    else:
+        target_summary = "همه موارد در محدوده انتخاب‌شده"
+    return (
+        "پیش‌نمایش تخفیف\n\n"
+        f"نام: {payload['title']}\nنوع: {kind}\nمقدار: {amount}\n"
+        f"محدوده: {'همه محصولات' if payload.get('quick_all_products') else scopes.get(payload.get('scope'), payload.get('scope'))}\n"
+        f"موارد مشمول: {target_summary}\n\n"
+        "تخفیف بدون کد، بدون محدودیت زمانی و با رعایت خودکار کف سود فعال می‌شود.\n"
+        "ثبت شود؟"
+    )
+
+
 def discount_rule_scope_keyboard():
     return inline([
         [{"text": "🛒 کل سبد خرید", "callback_data": "discount_rule_scope:cart"},
@@ -258,26 +300,39 @@ def finish_discount_campaign(user, chat, payload):
 
 
 def show_discount_admin(chat):
+    send(
+        chat,
+        "🏷 مدیریت تخفیف‌ها\n\n"
+        "برای ساخت سریع، گزینه اول را بزن. تنظیمات پیچیده‌تر در بخش پیشرفته قرار دارند.",
+        inline([
+            [{"text": "➕ ساخت تخفیف ساده", "callback_data": "discount_quick_create"}],
+            [{"text": "📋 مدیریت تخفیف‌های ثبت‌شده", "callback_data": "discount_campaigns"}],
+            [{"text": "⚙️ ساخت تخفیف پیشرفته", "callback_data": "discount_campaign_create"}],
+            [{"text": "🛡 تنظیمات کف سود", "callback_data": "discount_profit_settings"}],
+            [{"text": "📊 گزارش عملکرد", "callback_data": "discount_report"}],
+            [{"text": "🎨 استودیو محتوای کمپین", "callback_data": "campaign_studio_home"}],
+            [{"text": "🔙 بازگشت", "callback_data": "admin_home"}]
+        ])
+    )
+
+
+def show_discount_campaigns(chat):
     campaigns = db.list_discount_campaigns()
     labels = {"draft":"پیش‌نویس","scheduled":"زمان‌بندی‌شده","active":"فعال","paused":"متوقف","ended":"پایان‌یافته","archived":"بایگانی"}
-    lines = ["🏷 مدیریت تخفیف‌ها و جشنواره‌ها", ""]
-    rows = [
-        [{"text":"➕ ایجاد کمپین جدید","callback_data":"discount_campaign_create"}],
-        [{"text":"📊 گزارش عملکرد تخفیف‌ها","callback_data":"discount_report"}],
-        [{"text":"🎨 استودیو محتوای کمپین","callback_data":"campaign_studio_home"}],
-    ]
+    lines = ["📋 تخفیف‌های ثبت‌شده", ""]
+    rows = []
     if not campaigns:
-        lines.append("هنوز کمپینی ساخته نشده است.")
+        lines.append("هنوز تخفیفی ثبت نشده است.")
     for item in campaigns[:15]:
-        lines.append(f"#{item['id']} | {item['title']} | {labels.get(item['status'],item['status'])} | قوانین: {item['rules_count']} | کدها: {item['codes_count']}")
+        lines.append(f"#{item['id']} | {item['title']} | {labels.get(item['status'],item['status'])}")
         if item["status"] != "archived":
             label = "⏸ توقف" if item["status"] in ("active","scheduled") else "▶️ فعال‌سازی"
             rows.append([{"text":f"✏️ ویرایش #{item['id']}","callback_data":f"discount_campaign_edit:{item['id']}"},
-                         {"text":f"🗄 حذف #{item['id']}","callback_data":f"discount_campaign_archive:{item['id']}"}])
-            rows.append([{"text":f"{label} کمپین #{item['id']}","callback_data":f"discount_campaign_toggle:{item['id']}"}])
+                         {"text":f"🗄 بایگانی #{item['id']}","callback_data":f"discount_campaign_archive:{item['id']}"}])
+            rows.append([{"text":f"{label} #{item['id']}","callback_data":f"discount_campaign_toggle:{item['id']}"}])
         else:
             rows.append([{"text":f"♻️ بازگردانی #{item['id']}","callback_data":f"discount_campaign_restore:{item['id']}"}])
-    rows.append([{"text":"🔙 بازگشت","callback_data":"admin_home"}])
+    rows.append([{"text":"🔙 بازگشت به تخفیف‌ها","callback_data":"discount_admin"}])
     send(chat,"\n".join(lines),inline(rows))
 
 
@@ -2841,6 +2896,39 @@ def process_admin_state(user, chat, text, state, payload):
         send(chat, "برای ذخیره یا لغو ویرایش از دکمه‌های بالا استفاده کن.")
         return True
 
+    if state == "admin_discount_quick_title":
+        title = text.strip()
+        if len(title) < 3 or len(title) > 120:
+            send(chat, "نام تخفیف باید بین ۳ تا ۱۲۰ نویسه باشد. دوباره بفرست یا /cancel را بزن.")
+            return True
+        payload["title"] = title
+        db.set_state(user, "admin_discount_quick_type", payload)
+        send(chat, "نوع تخفیف را انتخاب کن:", discount_quick_type_keyboard())
+        return True
+
+    if state == "admin_discount_quick_amount":
+        raw = normalize_digits(text).replace(",", ".").strip()
+        try:
+            if payload.get("discount_type") == "percent":
+                amount = float(raw)
+                if amount <= 0 or amount > 100:
+                    raise ValueError("درصد تخفیف باید بیشتر از صفر و حداکثر ۱۰۰ باشد.")
+                payload["discount_value"] = int(round(amount * 100))
+            else:
+                amount = parse_positive_int(raw)
+                if amount is None:
+                    raise ValueError("مبلغ تخفیف باید عددی مثبت و به تومان باشد.")
+                payload["discount_value"] = amount
+            db.set_state(user, "admin_discount_quick_scope", payload)
+            send(chat, "تخفیف شامل کدام بخش شود؟", discount_quick_scope_keyboard())
+        except Exception as exc:
+            send(chat, f"{exc}\nمقدار تخفیف را دوباره وارد کن.")
+        return True
+
+    if state == "admin_discount_quick_preview":
+        send(chat, "برای ثبت یا لغو تخفیف از دکمه‌های پیش‌نمایش استفاده کن.")
+        return True
+
     if state == "admin_discount_campaign_title":
         title = text.strip()
         if len(title) < 3:
@@ -4401,6 +4489,119 @@ def process_callback(callback):
         return
 
     # انتخاب‌های مرحله‌ای قانون تخفیف
+    if data == "discount_quick_create":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        set_admin_state(user, "admin_discount_quick_title", {})
+        send(chat, "نام تخفیف را بنویس؛ مثلاً تخفیف آخر هفته.\nبرای لغو: /cancel")
+        return
+
+    if data.startswith("discount_quick_type:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_quick_type":
+            send(chat, "این مرحله منقضی شده است.")
+            return
+        kind = data.split(":", 1)[1]
+        if kind not in ("percent", "fixed"):
+            send(chat, "نوع تخفیف نامعتبر است.")
+            return
+        payload["discount_type"] = kind
+        db.set_state(user, "admin_discount_quick_amount", payload)
+        prompt = "درصد تخفیف را بنویس؛ مثلاً ۱۵." if kind == "percent" else "مبلغ تخفیف را به تومان بنویس."
+        send(chat, prompt + "\nبرای لغو: /cancel")
+        return
+
+    if data.startswith("discount_quick_scope:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_quick_scope":
+            send(chat, "این مرحله منقضی شده است.")
+            return
+        scope = data.split(":", 1)[1]
+        if scope not in ("all", "cart", "shipping", "product", "category"):
+            send(chat, "محدوده تخفیف نامعتبر است.")
+            return
+        payload["scope"] = "product" if scope == "all" else scope
+        if scope == "all":
+            payload["quick_all_products"] = True
+            payload["target_ids"] = [str(p["id"]) for p in db.list_products(active_only=True)]
+            if not payload["target_ids"]:
+                send(chat, "هنوز محصول فعالی برای اعمال تخفیف وجود ندارد.")
+                return
+            db.set_state(user, "admin_discount_quick_preview", payload)
+            send(chat, discount_quick_preview_text(payload),
+                 inline([[{"text":"✅ تأیید و فعال‌سازی","callback_data":"discount_quick_confirm","style":"success"}],
+                         [{"text":"❌ لغو","callback_data":"discount_quick_cancel","style":"danger"}]]))
+        elif scope in ("product", "category"):
+            payload["target_ids"] = []
+            db.set_state(user, "admin_discount_rule_targets", payload)
+            send(chat, "موارد مشمول را انتخاب کن و سپس «پایان انتخاب» را بزن.",
+                 discount_target_picker(payload))
+        else:
+            payload["target_ids"] = []
+            db.set_state(user, "admin_discount_quick_preview", payload)
+            send(chat, discount_quick_preview_text(payload),
+                 inline([[{"text":"✅ تأیید و فعال‌سازی","callback_data":"discount_quick_confirm","style":"success"}],
+                         [{"text":"❌ لغو","callback_data":"discount_quick_cancel","style":"danger"}]]))
+        return
+
+    if data == "discount_quick_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, payload = state_payload(user)
+        if state != "admin_discount_quick_preview":
+            send(chat, "پیش‌نمایش تخفیف منقضی شده است.")
+            return
+        try:
+            campaign_id = db.create_discount_campaign(
+                payload["title"], starts_at="", ends_at="", allow_stacking=False,
+                max_uses=0, max_uses_per_customer=0
+            )
+            scope = payload["scope"]
+            targets = [(scope, str(x)) for x in payload.get("target_ids", [])]
+            rule_id = db.create_discount_rule(
+                campaign_id, payload["title"], payload["discount_type"],
+                payload["discount_value"], scope, 0, 0, 0,
+                False, False, False, targets
+            )
+            payload.update({"campaign_id": campaign_id, "rule_id": rule_id, "scheduled": False})
+            finish_discount_campaign(user, chat, payload)
+        except Exception as exc:
+            if "campaign_id" in locals():
+                db.set_discount_campaign_status(campaign_id, "archived")
+            send(chat, f"ثبت تخفیف ناموفق بود: {exc}")
+        return
+
+    if data == "discount_quick_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        clear_state(user)
+        send(chat, "ساخت تخفیف لغو شد؛ تغییری ثبت نشد.", admin_home())
+        return
+
+    if data == "discount_campaigns":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_discount_campaigns(chat)
+        return
+
+    if data == "discount_profit_settings":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        set_admin_state(user, "admin_discount_profit_min_amount", {})
+        send(chat, "حداقل سود مبلغی فروشگاه را به تومان وارد کن.")
+        return
+
     if data.startswith("discount_rule_type:"):
         if not admin_required(user):
             send(chat, "دسترسی مدیریت معتبر نیست.")
@@ -4502,6 +4703,12 @@ def process_callback(callback):
             return
         if not payload.get("target_ids"):
             send(chat, "حداقل یک مورد را انتخاب کن یا ساخت قانون را لغو کن.")
+            return
+        if payload.get("discount_type") in ("percent", "fixed") and payload.get("title") and not payload.get("campaign_id"):
+            db.set_state(user, "admin_discount_quick_preview", payload)
+            send(chat, discount_quick_preview_text(payload),
+                 inline([[{"text":"✅ تأیید و فعال‌سازی","callback_data":"discount_quick_confirm","style":"success"}],
+                         [{"text":"❌ لغو","callback_data":"discount_quick_cancel","style":"danger"}]]))
             return
         db.set_state(user, "admin_discount_rule_min_order", payload)
         send(chat, "حداقل مبلغ سفارش برای فعال‌شدن تخفیف چقدر باشد؟\nمبلغ را به تومان وارد کن؛ ۰ یعنی بدون محدودیت.")
