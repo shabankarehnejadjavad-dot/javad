@@ -116,6 +116,9 @@ def _profit_safe_amount(item: dict, proposed: int, settings: dict) -> int:
 
 
 def _cart_profit_room(items: list[dict], item_discounts: list[int], settings: dict) -> int:
+    # A cart-wide discount cannot be safely allocated if any item has unknown cost.
+    if any(item.get("cost_price") is None for item in items):
+        return 0
     room = 0
     for index, item in enumerate(items):
         quantity = max(0, _int(item.get("quantity")))
@@ -136,6 +139,8 @@ def _cart_profit_room(items: list[dict], item_discounts: list[int], settings: di
 def _apply_item_rule(rule: dict, items: list[dict], eligible: list[int], settings: dict) -> tuple[list[int], int]:
     discounts = [0] * len(items)
     if rule.get("scope") == "cart":
+        if any(items[i].get("cost_price") is None for i in eligible):
+            return discounts, 0
         base = sum(
             max(0, _int(items[i].get("unit_price", items[i].get("price"))))
             * max(0, _int(items[i].get("quantity"))) for i in eligible
@@ -182,7 +187,7 @@ def calculate(items: list[dict], rules: list[dict], shipping_cost: int = 0,
         eligible = _eligible(rule, items, subtotal, customer, now)
         scope = rule.get("scope", "cart")
         if scope == "shipping":
-            if shipping_cost <= 0:
+            if not eligible or shipping_cost <= 0:
                 continue
             amount = _discount(shipping_cost, rule)
             candidates.append({"rule": rule, "kind": "shipping", "amount": amount, "item_discounts": [0] * len(items)})
