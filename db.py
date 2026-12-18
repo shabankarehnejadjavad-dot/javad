@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import re
+import discount_engine
 import time
 from pathlib import Path
 from contextlib import contextmanager
@@ -368,6 +370,60 @@ def init_db():
         );
         """)
 
+
+        CREATE TABLE IF NOT EXISTS discount_campaigns (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'draft', starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '',
+          priority INTEGER NOT NULL DEFAULT 0, allow_stacking INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT DEFAULT '', updated_at TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS discount_rules (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL,
+          title TEXT NOT NULL, discount_type TEXT NOT NULL CHECK(discount_type IN ('percent','fixed')),
+          discount_value INTEGER NOT NULL CHECK(discount_value > 0),
+          scope TEXT NOT NULL DEFAULT 'cart' CHECK(scope IN ('product','variant','category','cart','shipping')),
+          min_order_amount INTEGER NOT NULL DEFAULT 0, min_quantity INTEGER NOT NULL DEFAULT 0,
+          max_discount INTEGER NOT NULL DEFAULT 0, requires_code INTEGER NOT NULL DEFAULT 0,
+          new_customer_only INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+          allow_stacking INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
+          FOREIGN KEY(campaign_id) REFERENCES discount_campaigns(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS discount_rule_targets (
+          rule_id INTEGER NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL,
+          PRIMARY KEY(rule_id,target_type,target_id),
+          FOREIGN KEY(rule_id) REFERENCES discount_rules(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS discount_codes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL, rule_id INTEGER NOT NULL,
+          code TEXT NOT NULL UNIQUE, normalized_code TEXT NOT NULL UNIQUE,
+          max_uses INTEGER NOT NULL DEFAULT 0, max_uses_per_customer INTEGER NOT NULL DEFAULT 0,
+          used_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
+          starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '',
+          FOREIGN KEY(campaign_id) REFERENCES discount_campaigns(id) ON DELETE CASCADE,
+          FOREIGN KEY(rule_id) REFERENCES discount_rules(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS cart_discount_codes (
+          user_id INTEGER PRIMARY KEY, code TEXT NOT NULL, updated_at TEXT DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS discount_redemptions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, code_id INTEGER NOT NULL, rule_id INTEGER NOT NULL,
+          campaign_id INTEGER NOT NULL, order_id INTEGER NOT NULL UNIQUE, user_id INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'reserved' CHECK(status IN ('reserved','consumed','released')),
+          created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+          FOREIGN KEY(code_id) REFERENCES discount_codes(id), FOREIGN KEY(order_id) REFERENCES orders(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_discount_redemptions_code_status
+          ON discount_redemptions(code_id,status);
+        CREATE TABLE IF NOT EXISTS order_discounts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL,
+          campaign_id INTEGER, rule_id INTEGER, code_id INTEGER, title TEXT NOT NULL,
+          kind TEXT NOT NULL, amount INTEGER NOT NULL, snapshot_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT DEFAULT '', FOREIGN KEY(order_id) REFERENCES orders(id)
+        );
+        CREATE TABLE IF NOT EXISTS discount_settings (
+          key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0
+        );
+
         migrations = {
             "customers": {
                 "first_name": "TEXT DEFAULT ''",
@@ -396,6 +452,7 @@ def init_db():
 
             "variants": {
                 "price": "INTEGER NOT NULL DEFAULT 0",
+                "cost_price": "INTEGER",
                 "stock": "INTEGER DEFAULT 0",
 
                 # جدید
@@ -413,6 +470,11 @@ def init_db():
                 "total": "INTEGER DEFAULT 0",
                 "shipping_cost": "INTEGER DEFAULT 0",
                 "final_total": "INTEGER DEFAULT 0",
+                "discount_total": "INTEGER NOT NULL DEFAULT 0",
+                "item_discount": "INTEGER NOT NULL DEFAULT 0",
+                "cart_discount": "INTEGER NOT NULL DEFAULT 0",
+                "shipping_discount": "INTEGER NOT NULL DEFAULT 0",
+                "discount_code": "TEXT",
                 "status": "TEXT DEFAULT 'pending'",
                 "payment_status": "TEXT DEFAULT 'unpaid'",
                 "shipping_method": "TEXT DEFAULT ''",
@@ -436,6 +498,9 @@ def init_db():
                 "unit_price": "INTEGER NOT NULL DEFAULT 0",
                 "quantity": "INTEGER NOT NULL DEFAULT 1",
                 "line_total": "INTEGER NOT NULL DEFAULT 0",
+                "original_unit_price": "INTEGER NOT NULL DEFAULT 0",
+                "item_discount": "INTEGER NOT NULL DEFAULT 0",
+                "cost_price_snapshot": "INTEGER",
             },
 
             "user_state": {
