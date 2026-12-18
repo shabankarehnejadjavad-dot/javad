@@ -406,7 +406,7 @@ def send_campaign_studio_preview(user, chat, payload):
         {"text": "لوکس", "callback_data": "campaign_studio_style:luxury"},
         {"text": "مناسبتی", "callback_data": "campaign_studio_style:festive"}
     ])
-    if result.get("publishable"):
+    if result.get("publishable") and item.get("code_publishable", True):
         rows.append([{"text": "📣 انتشار این طرح در کانال", "callback_data": "campaign_studio_publish"}])
     rows.append([{"text": "🏁 پایان و بازگشت", "callback_data": "campaign_studio_close"}])
     caption = campaign_studio_caption(campaign, item, index, len(items), result.get("publishable"))
@@ -428,6 +428,9 @@ def publish_campaign_studio_item(user, chat, payload):
         send(chat, "محصول انتخاب‌شده معتبر نیست.")
         return
     item = items[index]
+    if not item.get("code_publishable", True):
+        send(chat, "زمان اعتبار یا ظرفیت کد این تخفیف برای انتشار مناسب نیست.")
+        return
     try:
         bot_username = str(getattr(config, "BOT_USERNAME", "")).strip().lstrip("@")
         if not bot_username:
