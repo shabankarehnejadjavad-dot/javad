@@ -5,7 +5,7 @@ import discount_engine
 import time
 from pathlib import Path
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 
 DB = Path(__file__).parent / "data" / "store.db"
@@ -374,6 +374,7 @@ def init_db():
           id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'draft', starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '',
           priority INTEGER NOT NULL DEFAULT 0, allow_stacking INTEGER NOT NULL DEFAULT 0,
+          max_uses INTEGER NOT NULL DEFAULT 0, max_uses_per_customer INTEGER NOT NULL DEFAULT 0,
           created_at TEXT DEFAULT '', updated_at TEXT DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS discount_rules (
@@ -413,6 +414,16 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_discount_redemptions_code_status
           ON discount_redemptions(code_id,status);
+        CREATE TABLE IF NOT EXISTS campaign_redemptions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL,
+          order_id INTEGER NOT NULL UNIQUE, user_id INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'reserved' CHECK(status IN ('reserved','consumed','released')),
+          created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+          FOREIGN KEY(campaign_id) REFERENCES discount_campaigns(id),
+          FOREIGN KEY(order_id) REFERENCES orders(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_campaign_redemptions_campaign_status
+          ON campaign_redemptions(campaign_id,status);
         CREATE TABLE IF NOT EXISTS order_discounts (
           id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL,
           campaign_id INTEGER, rule_id INTEGER, code_id INTEGER, title TEXT NOT NULL,
@@ -507,6 +518,10 @@ def init_db():
 
             "discount_codes": {
                 "created_at": "TEXT DEFAULT ''",
+            },
+            "discount_campaigns": {
+                "max_uses": "INTEGER NOT NULL DEFAULT 0",
+                "max_uses_per_customer": "INTEGER NOT NULL DEFAULT 0",
             },
 
             "user_state": {
@@ -1625,6 +1640,22 @@ def clear_state(user_id):
 # =========================================================
 
 
+def _discount_cost_for_variant(con, variant_id, stored_cost):
+    components = _bundle_components(con, int(variant_id))
+    if not components:
+        return None if stored_cost is None else int(stored_cost)
+    total = 0
+    for component in components:
+        row = con.execute(
+            "SELECT cost_price FROM variants WHERE id=?",
+            (int(component["component_variant_id"]),)
+        ).fetchone()
+        if not row or row["cost_price"] is None:
+            return None
+        total += int(row["cost_price"]) * int(component["quantity"])
+    return total
+
+
 def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
     code_row = con.execute(
         "SELECT code FROM cart_discount_codes WHERE user_id=?", (int(user_id),)
@@ -1656,12 +1687,36 @@ def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
 
     rule_rows = con.execute("""
         SELECT r.*, c.title AS campaign_title, c.starts_at AS campaign_starts_at,
-               c.ends_at AS campaign_ends_at, c.allow_stacking AS campaign_stacking
+               c.ends_at AS campaign_ends_at, c.allow_stacking AS campaign_stacking,
+               c.max_uses AS campaign_max_uses,
+               c.max_uses_per_customer AS campaign_max_uses_per_customer
         FROM discount_rules r JOIN discount_campaigns c ON c.id=r.campaign_id
-        WHERE r.status='active' AND c.status='active'
+        WHERE r.status='active' AND c.status IN ('active','scheduled')
     """).fetchall()
     rules = []
+    campaign_eligibility = {}
     for row in rule_rows:
+        campaign_id = int(row["campaign_id"])
+        if campaign_id not in campaign_eligibility:
+            total_cap = int(row["campaign_max_uses"] or 0)
+            customer_cap = int(row["campaign_max_uses_per_customer"] or 0)
+            if total_cap or customer_cap:
+                total_used = con.execute(
+                    "SELECT COUNT(*) FROM campaign_redemptions WHERE campaign_id=? AND status IN ('reserved','consumed')",
+                    (campaign_id,)
+                ).fetchone()[0]
+                customer_used = con.execute(
+                    "SELECT COUNT(*) FROM campaign_redemptions WHERE campaign_id=? AND user_id=? AND status IN ('reserved','consumed')",
+                    (campaign_id, int(user_id))
+                ).fetchone()[0]
+                campaign_eligibility[campaign_id] = not (
+                    (total_cap and int(total_used) >= total_cap)
+                    or (customer_cap and int(customer_used) >= customer_cap)
+                )
+            else:
+                campaign_eligibility[campaign_id] = True
+        if not campaign_eligibility[campaign_id]:
+            continue
         rule = dict(row)
         rule["title"] = rule.get("campaign_title") or rule["title"]
         rule["starts_at"] = rule.get("campaign_starts_at") or ""
@@ -1694,7 +1749,7 @@ def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
     normalized_items = [{
         "variant_id": int(item["variant_id"]), "product_id": int(item["product_id"]),
         "category": item["category"], "quantity": int(item["quantity"]),
-        "unit_price": int(item["price"]), "cost_price": item["cost_price"],
+        "unit_price": int(item["price"]), "cost_price": _discount_cost_for_variant(con, item["variant_id"], item["cost_price"]),
         "min_profit_amount": item["min_profit_amount"], "min_margin_bps": item["min_margin_bps"],
     } for item in items]
     quote = discount_engine.calculate(
@@ -1710,6 +1765,7 @@ def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
 
 def create_order(user_id, order_info):
 
+    expire_unpaid_discount_orders()
     user_id = int(user_id)
     order_info = order_info or {}
 
@@ -1902,7 +1958,7 @@ def create_order(user_id, order_info):
                     "line_total": line_total,
                     "original_unit_price": unit_price,
                     "item_discount": item_discount,
-                    "cost_price_snapshot": item["cost_price"],
+                    "cost_price_snapshot": normalized_items[item_index]["cost_price"],
                 }
             )
 
@@ -1917,6 +1973,17 @@ def create_order(user_id, order_info):
                 str(applied.get("title") or "تخفیف"), str(applied.get("kind") or ""),
                 int(applied.get("amount") or 0), json.dumps(applied, ensure_ascii=False), timestamp
             ))
+        campaign_ids = sorted({
+            int(applied["campaign_id"])
+            for applied in quote["applied"]
+            if applied.get("campaign_id") is not None
+        })
+        for campaign_id in campaign_ids:
+            con.execute("""
+                INSERT INTO campaign_redemptions
+                (campaign_id,order_id,user_id,status,created_at,updated_at)
+                VALUES (?,?,?,'reserved',?,?)
+            """, (campaign_id,order_id,user_id,timestamp,timestamp))
         if quote["code_record"]:
             cr = quote["code_record"]
             con.execute("""
@@ -2109,6 +2176,7 @@ def approve_order(order_id):
         if redemption:
             con.execute("UPDATE discount_redemptions SET status='consumed',updated_at=? WHERE order_id=? AND status='reserved'", (timestamp,order_id))
             con.execute("UPDATE discount_codes SET used_count=used_count+1 WHERE id=?", (redemption["code_id"],))
+        con.execute("UPDATE campaign_redemptions SET status='consumed',updated_at=? WHERE order_id=? AND status='reserved'", (timestamp,order_id))
         return True
 
 
@@ -2170,6 +2238,7 @@ def reject_order(order_id):
 
         con.execute("UPDATE payment_receipts SET status='rejected',reviewed_at=? WHERE order_id=?", (timestamp,order_id))
         con.execute("UPDATE discount_redemptions SET status='released',updated_at=? WHERE order_id=? AND status='reserved'", (timestamp,order_id))
+        con.execute("UPDATE campaign_redemptions SET status='released',updated_at=? WHERE order_id=? AND status='reserved'", (timestamp,order_id))
         return True
 
 
@@ -2629,12 +2698,26 @@ def get_cart_discount_code(user_id):
         return row["code"] if row else ""
 
 
-def create_discount_campaign(title, starts_at="", ends_at="", priority=0, allow_stacking=False):
-    title=str(title or "").strip()
-    if not title: raise ValueError("نام کمپین الزامی است.")
+def create_discount_campaign(title, starts_at="", ends_at="", priority=0, allow_stacking=False,
+                             max_uses=0, max_uses_per_customer=0):
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("نام کمپین الزامی است.")
+    max_uses = int(max_uses)
+    max_uses_per_customer = int(max_uses_per_customer)
+    if max_uses < 0 or max_uses_per_customer < 0:
+        raise ValueError("سقف استفاده کمپین نمی‌تواند منفی باشد.")
     with connect() as con:
-        cur=con.execute("""INSERT INTO discount_campaigns(title,status,starts_at,ends_at,priority,allow_stacking,created_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,?)""",(title,"draft",str(starts_at or ""),str(ends_at or ""),int(priority),int(bool(allow_stacking)),now(),now()))
+        cur = con.execute("""
+            INSERT INTO discount_campaigns(
+                title,status,starts_at,ends_at,priority,allow_stacking,
+                max_uses,max_uses_per_customer,created_at,updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)
+        """, (
+            title, "draft", str(starts_at or ""), str(ends_at or ""),
+            int(priority), int(bool(allow_stacking)), max_uses,
+            max_uses_per_customer, now(), now()
+        ))
         return int(cur.lastrowid)
 
 
@@ -2654,11 +2737,29 @@ def create_discount_rule(campaign_id,title,discount_type,discount_value,scope="c
 
 
 def create_discount_code(campaign_id,rule_id,code,max_uses=0,max_uses_per_customer=0):
-    normalized=discount_engine.normalize_code(code)
-    if not re.fullmatch(r"[A-Z0-9_]{3,32}",normalized): raise ValueError("کد باید ۳ تا ۳۲ نویسه انگلیسی، عدد یا زیرخط باشد.")
+    normalized = discount_engine.normalize_code(code)
+    if not re.fullmatch(r"[A-Z0-9_]{3,32}", normalized):
+        raise ValueError("کد باید ۳ تا ۳۲ نویسه انگلیسی، عدد یا زیرخط باشد.")
+    max_uses = int(max_uses)
+    max_uses_per_customer = int(max_uses_per_customer)
+    if max_uses < 0 or max_uses_per_customer < 0:
+        raise ValueError("سقف استفاده کد نمی‌تواند منفی باشد.")
     with connect() as con:
-        con.execute("""INSERT INTO discount_codes(campaign_id,rule_id,code,normalized_code,max_uses,max_uses_per_customer,created_at)
-            VALUES(?,?,?,?,?,?,?)""",(int(campaign_id),int(rule_id),normalized,normalized,max(0,int(max_uses)),max(0,int(max_uses_per_customer)),now()))
+        relation = con.execute(
+            "SELECT 1 FROM discount_rules WHERE id=? AND campaign_id=?",
+            (int(rule_id), int(campaign_id))
+        ).fetchone()
+        if not relation:
+            raise ValueError("قانون تخفیف متعلق به این کمپین نیست.")
+        con.execute("""
+            INSERT INTO discount_codes(
+                campaign_id,rule_id,code,normalized_code,max_uses,
+                max_uses_per_customer,created_at
+            ) VALUES(?,?,?,?,?,?,?)
+        """, (
+            int(campaign_id), int(rule_id), normalized, normalized,
+            max_uses, max_uses_per_customer, now()
+        ))
 
 
 def set_discount_campaign_status(campaign_id,status):
@@ -2684,7 +2785,63 @@ def set_variant_cost_price(variant_id,cost_price,admin_id=None):
         return cur.rowcount>0
 
 
+def expire_unpaid_discount_orders(hours=24):
+    """Cancel stale unpaid orders, restore stock, and release reserved quotas."""
+    hours = max(1, int(hours))
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    expired = 0
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        orders = con.execute("""
+            SELECT id FROM orders
+            WHERE payment_status='unpaid' AND status='pending'
+              AND created_at<>'' AND created_at<?
+        """, (cutoff,)).fetchall()
+        timestamp = now()
+        for order in orders:
+            order_id = int(order["id"])
+            items = con.execute(
+                "SELECT variant_id,quantity FROM order_items WHERE order_id=?",
+                (order_id,)
+            ).fetchall()
+            for item in items:
+                if item["variant_id"] is not None:
+                    if not _change_variant_stock(con, int(item["variant_id"]), int(item["quantity"])):
+                        raise RuntimeError("بازگرداندن موجودی سفارش منقضی‌شده ناموفق بود.")
+            con.execute("""
+                UPDATE orders SET status='cancelled',payment_status='expired',updated_at=?
+                WHERE id=? AND payment_status='unpaid' AND status='pending'
+            """, (timestamp, order_id))
+            con.execute(
+                "UPDATE discount_redemptions SET status='released',updated_at=? WHERE order_id=? AND status='reserved'",
+                (timestamp, order_id)
+            )
+            con.execute(
+                "UPDATE campaign_redemptions SET status='released',updated_at=? WHERE order_id=? AND status='reserved'",
+                (timestamp, order_id)
+            )
+            expired += 1
+    return expired
+
+
+def discount_report():
+    with connect() as con:
+        rows = con.execute("""
+            SELECT c.id AS campaign_id,c.title,
+                   COUNT(DISTINCT od.order_id) AS orders_count,
+                   COALESCE(SUM(od.amount),0) AS discount_amount
+            FROM discount_campaigns c
+            LEFT JOIN order_discounts od ON od.campaign_id=c.id
+            LEFT JOIN orders o ON o.id=od.order_id AND o.payment_status='approved'
+            WHERE o.id IS NOT NULL OR od.id IS NULL
+            GROUP BY c.id,c.title
+            ORDER BY discount_amount DESC,c.id DESC
+        """).fetchall()
+        return [dict(row) for row in rows]
+
+
 def preview_cart_discount(user_id, shipping_cost=0):
+    expire_unpaid_discount_orders()
     user_id=int(user_id)
     with connect() as con:
         items=con.execute("""
