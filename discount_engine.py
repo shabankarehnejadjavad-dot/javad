@@ -179,6 +179,18 @@ def calculate(items: list[dict], rules: list[dict], shipping_cost: int = 0,
         if left["kind"] == "shipping" and right["kind"] == "shipping":
             continue
         options.append([left, right])
+    for group in combinations(candidates, 3):
+        kinds = [c["kind"] for c in group]
+        rules_in_group = [c["rule"] for c in group]
+        if kinds.count("shipping") != 1:
+            continue
+        if sum(bool(r.get("requires_code")) for r in rules_in_group) != 1:
+            continue
+        if not all(r.get("allow_stacking") for r in rules_in_group):
+            continue
+        if sum(k != "shipping" for k in kinds) != 2:
+            continue
+        options.append(list(group))
 
     best = []
     best_saving = -1
