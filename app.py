@@ -2228,6 +2228,10 @@ def show_admin_variant(chat, variant_id):
                 "callback_data": f"variant_price:{variant_id}"
             }],
             [{
+                "text": "📥 قیمت خرید",
+                "callback_data": f"variant_cost_price:{variant_id}"
+            }],
+            [{
                 "text": "📦 تغییر موجودی",
                 "callback_data": f"variant_stock:{variant_id}"
             }],
@@ -3069,7 +3073,8 @@ def process_admin_state(user, chat, text, state, payload):
     if state in (
         "admin_variant_title",
         "admin_variant_price",
-        "admin_variant_stock"
+        "admin_variant_stock",
+        "admin_variant_cost_price"
     ):
         variant_id = payload.get("variant_id")
         field = payload.get("field")
@@ -4320,6 +4325,11 @@ def process_callback(callback):
             "stock",
             "admin_variant_stock",
             "موجودی جدید را وارد کنید:"
+        ),
+        "variant_cost_price": (
+            "cost_price",
+            "admin_variant_cost_price",
+            "قیمت خرید واقعی این تنوع را به تومان وارد کنید. برای حذف، 0 بفرستید:"
         )
     }
 
