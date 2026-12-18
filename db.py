@@ -1959,7 +1959,7 @@ def create_order(user_id, order_info):
                     "line_total": line_total,
                     "original_unit_price": unit_price,
                     "item_discount": item_discount,
-                    "cost_price_snapshot": normalized_items[item_index]["cost_price"],
+                    "cost_price_snapshot": _discount_cost_for_variant(con, variant_id, item["cost_price"]),
                 }
             )
 
