@@ -512,6 +512,10 @@ def init_db():
                OR created_at = ''
         """, (now(),))
 
+        # Central promotion schema and backwards-compatible price snapshots.
+        from discount_engine import init_schema as init_discount_schema
+        init_discount_schema(con)
+
 
 # =========================================================
 # مشخصات پیش‌فرض دسته‌ها
@@ -1562,9 +1566,11 @@ def create_order(user_id, order_info):
                 v.product_id,
                 v.title AS variant_title,
                 v.price,
+                v.cost_price,
                 v.stock,
                 v.attributes AS variant_attributes,
                 p.title AS product_title,
+                p.category,
                 p.attributes AS product_attributes,
                 p.active AS product_active,
                 v.active AS variant_active
@@ -1639,20 +1645,24 @@ def create_order(user_id, order_info):
             )
 
         shipping_cost = int(
-            order_info.get(
-                "shipping_cost",
-                0
-            ) or 0
+            order_info.get("shipping_cost", 0) or 0
         )
-
         if shipping_cost < 0:
-            raise ValueError(
-                "هزینه ارسال نامعتبر است."
-            )
+            raise ValueError("هزینه ارسال نامعتبر است.")
 
-        final_total = (
-            total + shipping_cost
+        from discount_engine import calculate as calculate_discounts, reserve_redemption
+        code_row = con.execute(
+            "SELECT code FROM cart_discount_state WHERE user_id = ?",
+            (user_id,)
+        ).fetchone()
+        discount_code = code_row["code"] if code_row else ""
+        discount_result = calculate_discounts(
+            con, user_id, [dict(item) for item in items],
+            shipping_cost=shipping_cost, code=discount_code
         )
+        total = int(discount_result["payable_subtotal"])
+        shipping_cost = int(discount_result["final_shipping"])
+        final_total = int(discount_result["final_total"])
 
         timestamp = now()
 
@@ -1698,6 +1708,12 @@ def create_order(user_id, order_info):
                 ),
                 "shipping_cost": shipping_cost,
                 "final_total": final_total,
+                "discount_total": int(discount_result["discount_total"]),
+                "item_discount": int(discount_result["item_discount"]),
+                "cart_discount": int(discount_result["cart_discount"]),
+                "shipping_discount": int(discount_result["shipping_discount"]),
+                "discount_code": discount_result["code"],
+                "discount_snapshot": json.dumps(discount_result, ensure_ascii=False, separators=(",", ":")),
                 "payment_status": "unpaid",
                 "created_at": timestamp,
                 "updated_at": timestamp,
@@ -1718,9 +1734,18 @@ def create_order(user_id, order_info):
                 item["price"]
             )
 
-            line_total = (
-                unit_price * quantity
+            original_line_total = unit_price * quantity
+            item_discount = int(discount_result["items"][[
+                int(x["variant_id"]) for x in items
+            ].index(variant_id)]["discount"])
+            # Allocate cart-level discount proportionally; the final row absorbs rounding.
+            eligible_after_item = max(0, original_line_total - item_discount)
+            cart_discount_total = int(discount_result["cart_discount"])
+            cart_discount_allocated = (
+                cart_discount_total * eligible_after_item
+                // max(1, int(discount_result["base_subtotal"]) - int(discount_result["item_discount"]))
             )
+            line_total = max(0, eligible_after_item - cart_discount_allocated)
 
             if not _change_variant_stock(con, variant_id, -quantity):
                 raise ValueError(
@@ -1740,14 +1765,41 @@ def create_order(user_id, order_info):
                     "price": unit_price,
                     "quantity": quantity,
                     "line_total": line_total,
+                    "original_unit_price": unit_price,
+                    "item_discount": item_discount,
+                    "cart_discount": cart_discount_allocated,
+                    "cost_price_snapshot": item["cost_price"],
+                    "final_line_total": line_total,
                 }
             )
 
+        if discount_result["campaign_id"] or discount_result["code_id"]:
+            reserve_redemption(con, user_id, order_id, discount_result)
+        if discount_result["campaign_id"]:
+            con.execute("""INSERT INTO order_discounts
+                (order_id,campaign_id,rule_id,label,discount_type,amount,snapshot)
+                VALUES(?,?,?,?,?,?,?)""",
+                (order_id, discount_result["campaign_id"], discount_result["rule_id"],
+                 "تخفیف جشنواره", "product", int(discount_result["item_discount"]),
+                 json.dumps(discount_result, ensure_ascii=False)))
+        if discount_result["code_id"]:
+            con.execute("""INSERT INTO order_discounts
+                (order_id,campaign_id,rule_id,code_id,label,discount_type,amount,snapshot)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (order_id, None, None, discount_result["code_id"], "کد تخفیف",
+                 "cart", int(discount_result["cart_discount"]), json.dumps(discount_result, ensure_ascii=False)))
+        if discount_result["shipping_discount"]:
+            con.execute("""INSERT INTO order_discounts
+                (order_id,rule_id,label,discount_type,amount,snapshot)
+                VALUES(?,?,?,?,?,?)""",
+                (order_id, discount_result["shipping_rule_id"], "تخفیف ارسال",
+                 "shipping", int(discount_result["shipping_discount"]), json.dumps(discount_result, ensure_ascii=False)))
+
+        con.execute("DELETE FROM cart_discount_state WHERE user_id = ?", (user_id,))
         con.execute(
             "DELETE FROM carts WHERE user_id = ?",
             (user_id,)
         )
-
         return order_id
 
 
@@ -1931,11 +1983,10 @@ def approve_order(order_id):
             SET status = 'approved',
                 reviewed_at = ?
             WHERE order_id = ?
-        """, (
-            timestamp,
-            order_id
-        ))
+        """, (timestamp, order_id))
 
+        from discount_engine import consume_redemption
+        consume_redemption(con, order_id)
         return True
 
 
@@ -2000,11 +2051,10 @@ def reject_order(order_id):
             SET status = 'rejected',
                 reviewed_at = ?
             WHERE order_id = ?
-        """, (
-            timestamp,
-            order_id
-        ))
+        """, (timestamp, order_id))
 
+        from discount_engine import release_redemption
+        release_redemption(con, order_id)
         return True
 
 
