@@ -2395,7 +2395,7 @@ def process_admin_state(user, chat, text, state, payload):
         if len(title) < 3:
             send(chat, "نام کمپین باید حداقل سه نویسه باشد.")
             return True
-        campaign_id = db.create_discount_campaign(title)
+        campaign_id = db.create_discount_campaign(title, allow_stacking=True)
         db.set_state(user, "admin_discount_rule_input", {"campaign_id":campaign_id,"title":title})
         send(chat, "قانون را بفرست:\nنوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\nنمونه: percent|1500|cart|0|0|300000|1|1")
         return True
@@ -4437,11 +4437,6 @@ def process_callback(callback):
             "stock",
             "admin_variant_stock",
             "موجودی جدید را وارد کنید:"
-        ),
-        "variant_cost_price": (
-            "cost_price",
-            "admin_variant_cost_price",
-            "قیمت خرید واقعی این تنوع را به تومان وارد کنید. برای حذف، 0 بفرستید:"
         )
     }
 
