@@ -395,7 +395,7 @@ def init_db():
           code TEXT NOT NULL UNIQUE, normalized_code TEXT NOT NULL UNIQUE,
           max_uses INTEGER NOT NULL DEFAULT 0, max_uses_per_customer INTEGER NOT NULL DEFAULT 0,
           used_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
-          starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '',
+          starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '', created_at TEXT DEFAULT '',
           FOREIGN KEY(campaign_id) REFERENCES discount_campaigns(id) ON DELETE CASCADE,
           FOREIGN KEY(rule_id) REFERENCES discount_rules(id) ON DELETE CASCADE
         );
@@ -501,6 +501,10 @@ def init_db():
                 "original_unit_price": "INTEGER NOT NULL DEFAULT 0",
                 "item_discount": "INTEGER NOT NULL DEFAULT 0",
                 "cost_price_snapshot": "INTEGER",
+            },
+
+            "discount_codes": {
+                "created_at": "TEXT DEFAULT ''",
             },
 
             "user_state": {
