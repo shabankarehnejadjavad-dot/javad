@@ -168,7 +168,6 @@ def format_empty_campaign_diagnostics(result: dict) -> str:
         "نتیجه بررسی:"
     ]
     labels = (
-        ("no_matching_rule", "تنوع‌هایی که قانون مستقیم این کمپین شاملشان نمی‌شود"),
         ("missing_cost", "تنوع‌های بدون قیمت خرید ثبت‌شده"),
         ("profit_floor", "تنوع‌هایی که تخفیف از کف سود مجازشان عبور می‌کند"),
         ("missing_images", "تنوع‌های بدون تصویر قابل استفاده"),
