@@ -416,9 +416,10 @@ def init_db():
           ON discount_redemptions(code_id,status);
         CREATE TABLE IF NOT EXISTS campaign_redemptions (
           id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL,
-          order_id INTEGER NOT NULL UNIQUE, user_id INTEGER NOT NULL,
+          order_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
           status TEXT NOT NULL DEFAULT 'reserved' CHECK(status IN ('reserved','consumed','released')),
           created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+          UNIQUE(campaign_id,order_id),
           FOREIGN KEY(campaign_id) REFERENCES discount_campaigns(id),
           FOREIGN KEY(order_id) REFERENCES orders(id)
         );
@@ -2045,6 +2046,7 @@ def submit_receipt(
     file_id
 ):
 
+    expire_unpaid_discount_orders()
     order_id = int(order_id)
     user_id = int(user_id)
     file_id = str(file_id).strip()
