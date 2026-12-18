@@ -64,6 +64,8 @@ def admin_home():
     rows = keyboard.setdefault("keyboard", [])
     if not any(any(isinstance(b, dict) and b.get("text") == "📊 ورود قیمت خرید از اکسل" for b in row) for row in rows if isinstance(row, list)):
         rows.insert(3, [{"text": "📊 ورود قیمت خرید از اکسل"}])
+    if not any(any(isinstance(b, dict) and b.get("text") == "⚙️ تنظیمات کف سود" for b in row) for row in rows if isinstance(row, list)):
+        rows.insert(4, [{"text": "⚙️ تنظیمات کف سود"}])
     if not any(any(isinstance(b, dict) and b.get("text") == "🏷 مدیریت تخفیف‌ها" for b in row) for row in rows if isinstance(row, list)):
         rows.insert(2, [{"text": "🏷 مدیریت تخفیف‌ها"}])
 
@@ -2321,6 +2323,23 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
 
+    if state == "admin_discount_profit_settings":
+        try:
+            parts=[x.strip() for x in text.split("|")]
+            if len(parts)!=2:
+                raise ValueError("قالب باید حداقل سود مبلغی|حاشیه سود درصد باشد.")
+            amount=int(normalize_digits(parts[0]))
+            margin_percent=float(normalize_digits(parts[1]))
+            if amount<0 or margin_percent<0 or margin_percent>=100:
+                raise ValueError("مقادیر خارج از محدوده‌اند.")
+            db.set_discount_settings(amount,int(round(margin_percent*100)))
+            db.admin_log(user,"discount_profit_settings",f"min_profit_amount={amount};min_margin_bps={int(round(margin_percent*100))}")
+            clear_state(user)
+            send(chat,"تنظیمات کف سود ذخیره شد.",admin_home())
+        except Exception as exc:
+            send(chat,f"تنظیمات ذخیره نشد: {exc}")
+        return True
+
     if state == "admin_cost_price_import":
         if text.strip().lower() == "/cancel":
             clear_state(user)
@@ -3421,6 +3440,12 @@ def process_message(message):
             except Exception:
                 log.exception("Bot profile photo removal failed")
                 send(chat, "حذف تصویر پروفایل بازو ناموفق بود.")
+            return
+
+        if text == "⚙️ تنظیمات کف سود":
+            settings = db.get_discount_settings()
+            set_admin_state(user, "admin_discount_profit_settings", {})
+            send(chat, f"تنظیمات فعلی:\nحداقل سود مبلغی: {money(settings['min_profit_amount'])}\nحداقل حاشیه سود: {settings['min_margin_bps'] / 100:.2f}%\n\nمقدار جدید را با قالب حداقل_سود_تومان|حاشیه_سود_درصد بفرست. نمونه: 100000|10")
             return
 
         if text == "📊 ورود قیمت خرید از اکسل":
