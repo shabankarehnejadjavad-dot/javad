@@ -2264,10 +2264,6 @@ def show_admin_variant(chat, variant_id):
                 "callback_data": f"variant_cost_price:{variant_id}"
             }],
             [{
-                "text": "📥 قیمت خرید",
-                "callback_data": f"variant_cost_price:{variant_id}"
-            }],
-            [{
                 "text": "📦 تغییر موجودی",
                 "callback_data": f"variant_stock:{variant_id}"
             }],
@@ -2390,7 +2386,7 @@ def process_admin_state(user, chat, text, state, payload):
                 line=line.strip()
                 if not line:
                     continue
-                parts=[x.strip() for x in re.split(r"[,;\t]",line)]
+                parts=[x.strip() for x in re.split(r"[,;\t]",line, maxsplit=1)]
                 if len(parts)<2:
                     raise ValueError("هر ردیف باید دو ستون شناسه و قیمت خرید داشته باشد.")
                 left=normalize_digits(parts[0]).strip()
@@ -2404,7 +2400,7 @@ def process_admin_state(user, chat, text, state, payload):
             clear_state(user)
             send(chat,f"ورود گروهی قیمت خرید با موفقیت انجام شد. تعداد ردیف: {count}",admin_home())
         except Exception as exc:
-            send(chat,f"ورود انجام نشد و هیچ تغییری ثبت نشد: {exc}\\nاطلاعات را اصلاح و دوباره ارسال کن یا /cancel را بفرست.")
+            send(chat,f"ورود انجام نشد و هیچ تغییری ثبت نشد: {exc}\nاطلاعات را اصلاح و دوباره ارسال کن یا /cancel را بفرست.")
         return True
 
     if state == "admin_discount_campaign_title":
@@ -3779,9 +3775,9 @@ def process_callback(callback):
         set_admin_state(user,"admin_discount_campaign_title",{})
         send(
             chat,
-            "مشخصات کمپین را با | جدا کن:\\n"
-            "نام|شروع UTC اختیاری|پایان UTC اختیاری|سقف کل|سقف هر مشتری\\n"
-            "برای سقف نامحدود 0 بگذار. تاریخ‌ها ISO مانند 2026-12-20T00:00:00+00:00 هستند.\\n"
+            "مشخصات کمپین را با | جدا کن:\n"
+            "نام|شروع UTC اختیاری|پایان UTC اختیاری|سقف کل|سقف هر مشتری\n"
+            "برای سقف نامحدود 0 بگذار. تاریخ‌ها ISO مانند 2026-12-20T00:00:00+00:00 هستند.\n"
             "نمونه: یلدای زمستانی|2026-12-20T00:00:00+00:00|2026-12-30T00:00:00+00:00|500|1"
         )
         return
