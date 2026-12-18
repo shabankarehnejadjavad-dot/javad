@@ -2963,6 +2963,46 @@ def set_product_profit_floor(product_id, min_profit_amount=0, min_margin_bps=0):
         return cur.rowcount>0
 
 
+def get_out_of_stock_variants(page=0, page_size=8):
+    """Return paginated active variants whose effective sellable stock is zero."""
+    page = max(0, int(page or 0))
+    page_size = max(1, min(int(page_size or 8), 50))
+    with connect() as con:
+        rows = con.execute("""
+            SELECT p.id AS product_id, p.title AS product_title,
+                   v.id AS variant_id, v.title AS variant_title, v.stock
+            FROM products p
+            JOIN variants v ON v.product_id = p.id
+            WHERE p.active = 1 AND v.active = 1
+            ORDER BY p.id DESC, v.id
+        """).fetchall()
+
+        out_of_stock = []
+        for row in rows:
+            item = dict(row)
+            effective_stock = _effective_variant_stock(
+                con, item["variant_id"], item.get("stock")
+            )
+            if effective_stock <= 0:
+                item["stock"] = 0
+                out_of_stock.append(item)
+
+        total = len(out_of_stock)
+        pages = (total + page_size - 1) // page_size
+        if pages:
+            page = min(page, pages - 1)
+        else:
+            page = 0
+        start = page * page_size
+        return {
+            "items": out_of_stock[start:start + page_size],
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "page_size": page_size,
+        }
+
+
 def get_campaign_studio_items(campaign_id):
     """Return profit-safe, item-level offers for one campaign and poster metadata."""
     campaign_id = int(campaign_id)
