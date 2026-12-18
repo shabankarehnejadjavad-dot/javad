@@ -168,7 +168,7 @@ def format_empty_campaign_diagnostics(result: dict) -> str:
         "نتیجه بررسی:"
     ]
     labels = (
-        ("missing_cost", "تنوع‌های بدون قیمت خرید ثبت‌شده"),
+        ("unknown_cost", "تنوع‌های دارای سود نامشخص (قیمت خرید ثبت نشده)"),
         ("profit_floor", "تنوع‌هایی که تخفیف از کف سود مجازشان عبور می‌کند"),
         ("missing_images", "تنوع‌های بدون تصویر قابل استفاده"),
         ("no_stock", "تنوع‌های بدون موجودی"),
@@ -184,10 +184,10 @@ def format_empty_campaign_diagnostics(result: dict) -> str:
         has_detail = True
     if not has_detail:
         lines.append("• قانون مستقیم فعال با محصول یا تنوع موجود تطبیق پیدا نکرده است، یا شرط دیگری مانع اعمال تخفیف شده است.")
-    if int(diagnostics.get("missing_cost") or 0):
+    if int(diagnostics.get("unknown_cost") or 0):
         lines.extend((
             "",
-            "برای حفظ سود، قیمت خرید نامشخص را صفر فرض نمی‌کنیم. قیمت خرید تنوع‌های مربوط را در مدیریت محصولات ثبت کن."
+            "تخفیف بر اساس قیمت فروش محاسبه می‌شود؛ برای تنوع‌های بدون قیمت خرید، سود قابل تضمین نیست."
         ))
     if int(diagnostics.get("profit_floor") or 0):
         lines.extend((

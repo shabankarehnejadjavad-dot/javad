@@ -35,12 +35,20 @@ class DiscountEngineTests(unittest.TestCase):
         self.assertEqual(quote["item_discount"], 100_000)
         self.assertEqual(quote["final_total"], 900_000)
 
-    def test_missing_cost_disables_profit_sensitive_discount(self):
+    def test_missing_cost_allows_discount_from_selling_price(self):
         quote = engine.calculate(
             [self.item(cost=None)], [self.rule()], now=NOW
         )
-        self.assertEqual(quote["discount_total"], 0)
-        self.assertEqual(quote["final_total"], 1_000_000)
+        self.assertEqual(quote["item_discount"], 150_000)
+        self.assertEqual(quote["final_total"], 850_000)
+        self.assertEqual(quote["unknown_cost_items"], 1)
+
+    def test_fifteen_percent_uses_selling_price_exactly(self):
+        quote = engine.calculate(
+            [self.item(price=1_690_000, cost=None)], [self.rule(discount_value=1500)], now=NOW
+        )
+        self.assertEqual(quote["item_discount"], 253_500)
+        self.assertEqual(quote["final_total"], 1_436_500)
 
     def test_fixed_discount_is_capped_by_maximum(self):
         rule = self.rule(discount_type="fixed", discount_value=300_000, max_discount=80_000)
@@ -120,13 +128,14 @@ class DiscountEngineTests(unittest.TestCase):
         )
         self.assertEqual(quote["shipping_discount"], 0)
 
-    def test_cart_discount_is_blocked_when_any_item_cost_is_unknown(self):
+    def test_cart_discount_can_include_items_with_unknown_cost(self):
         items = [self.item(), self.item(cost=None, price=500_000)]
         cart_rule = self.rule(
             scope="cart", discount_value=1000, target_ids=[]
         )
         quote = engine.calculate(items, [cart_rule], now=NOW)
-        self.assertEqual(quote["cart_discount"], 0)
+        self.assertEqual(quote["cart_discount"], 150_000)
+        self.assertEqual(quote["unknown_cost_items"], 1)
 
     def test_normalizes_persian_digits_and_spacing(self):
         self.assertEqual(engine.normalize_code(" YALDA ۱۲۳ "), "YALDA123")
