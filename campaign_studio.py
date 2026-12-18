@@ -195,4 +195,4 @@ def format_empty_campaign_diagnostics(result: dict) -> str:
             "",
             "برای مواردی که کف سود مانع شده، قیمت خرید و تنظیمات کف سود فروشگاه و محصول را بررسی کن؛ کف سود را صرفاً برای ساخت پوستر کاهش نده."
         ))
-    return "\\n".join(lines)
+    return "\n".join(lines)
