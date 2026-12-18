@@ -1183,6 +1183,7 @@ def update_variant(variant_id, **fields):
     allowed = {
         "title",
         "price",
+        "cost_price",
         "stock",
         "active",
         "attributes",
