@@ -62,6 +62,8 @@ def set_bot_enabled(enabled):
 def admin_home():
     keyboard = base_admin_home()
     rows = keyboard.setdefault("keyboard", [])
+    if not any(any(isinstance(b, dict) and b.get("text") == "🏷 مدیریت تخفیف‌ها" for b in row) for row in rows if isinstance(row, list)):
+        rows.insert(2, [{"text": "🏷 مدیریت تخفیف‌ها"}])
 
     def has_button(title):
         return any(
@@ -125,6 +127,23 @@ def show_bot_identity(chat):
     except Exception:
         log.exception("Bot identity lookup failed")
         send(chat, "دریافت اطلاعات ربات ناموفق بود.", bot_identity_menu())
+
+
+
+def show_discount_admin(chat):
+    campaigns = db.list_discount_campaigns()
+    labels = {"draft":"پیش‌نویس","scheduled":"زمان‌بندی‌شده","active":"فعال","paused":"متوقف","ended":"پایان‌یافته","archived":"بایگانی"}
+    lines = ["🏷 مدیریت تخفیف‌ها و جشنواره‌ها", ""]
+    rows = [[{"text":"➕ ایجاد کمپین جدید","callback_data":"discount_campaign_create"}]]
+    if not campaigns:
+        lines.append("هنوز کمپینی ساخته نشده است.")
+    for item in campaigns[:15]:
+        lines.append(f"#{item['id']} | {item['title']} | {labels.get(item['status'],item['status'])} | قوانین: {item['rules_count']} | کدها: {item['codes_count']}")
+        if item["status"] in ("active","paused","draft"):
+            label = "⏸ توقف" if item["status"] == "active" else "▶️ فعال‌سازی"
+            rows.append([{"text":f"{label} کمپین #{item['id']}","callback_data":f"discount_campaign_toggle:{item['id']}"}])
+    rows.append([{"text":"🔙 بازگشت","callback_data":"admin_home"}])
+    send(chat,"\n".join(lines),inline(rows))
 
 
 # ==================================================
@@ -2285,6 +2304,60 @@ def process_admin_state(user, chat, text, state, payload):
         send(chat, "نشست مدیریت منقضی شده است.")
         return True
 
+
+    if state == "admin_discount_campaign_title":
+        title = text.strip()
+        if len(title) < 3:
+            send(chat, "نام کمپین باید حداقل سه نویسه باشد.")
+            return True
+        campaign_id = db.create_discount_campaign(title)
+        db.set_state(user, "admin_discount_rule_input", {"campaign_id":campaign_id,"title":title})
+        send(chat, "قانون را بفرست:\nنوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\nنمونه: percent|1500|cart|0|0|300000|1|1")
+        return True
+
+    if state == "admin_discount_rule_input":
+        parts=[x.strip() for x in text.split("|")]
+        if len(parts)<8:
+            send(chat,"قالب ناقص است؛ ۸ بخش اصلی را با | جدا کن.")
+            return True
+        try:
+            kind=parts[0]
+            value=int(normalize_digits(parts[1]))
+            scope=parts[2]
+            minimum,min_qty,cap=[int(normalize_digits(x or "0")) for x in parts[3:6]]
+            needs_code=bool(int(parts[6]))
+            stacking=bool(int(parts[7]))
+            targets=[]
+            if len(parts)>8 and parts[8]:
+                targets=[(scope,x.strip()) for x in parts[8].split(",") if x.strip()]
+            rule_id=db.create_discount_rule(payload["campaign_id"],payload["title"],kind,value,scope,minimum,min_qty,cap,needs_code,False,stacking,targets)
+            payload["rule_id"]=rule_id
+            if needs_code:
+                db.set_state(user,"admin_discount_code_input",payload)
+                send(chat,"کد را با قالب CODE|سقف کل استفاده|سقف هر مشتری بفرست. برای نامحدود 0 بگذار.")
+            else:
+                db.set_discount_campaign_status(payload["campaign_id"],"active")
+                db.admin_log(user,"discount_campaign_create",f"campaign_id={payload['campaign_id']};rule_id={rule_id}")
+                clear_state(user)
+                send(chat,"کمپین و قانون ساخته و فعال شدند.",admin_home())
+        except Exception as exc:
+            send(chat,f"ساخت قانون ناموفق بود: {exc}")
+        return True
+
+    if state == "admin_discount_code_input":
+        try:
+            parts=[x.strip() for x in text.split("|")]
+            if len(parts)!=3:
+                raise ValueError("قالب باید CODE|سقف کل|سقف هر مشتری باشد.")
+            db.create_discount_code(payload["campaign_id"],payload["rule_id"],parts[0],int(normalize_digits(parts[1])),int(normalize_digits(parts[2])))
+            db.set_discount_campaign_status(payload["campaign_id"],"active")
+            db.admin_log(user,"discount_campaign_create",f"campaign_id={payload['campaign_id']};rule_id={payload['rule_id']};code={parts[0]}")
+            clear_state(user)
+            send(chat,"کمپین، قانون و کد ساخته و فعال شدند.",admin_home())
+        except Exception as exc:
+            send(chat,f"ثبت کد ناموفق بود: {exc}")
+        return True
+
     # ----------------------------------------------
     # تنظیمات هویت ربات
     # ----------------------------------------------
@@ -3300,6 +3373,10 @@ def process_message(message):
                 send(chat, "حذف تصویر پروفایل بازو ناموفق بود.")
             return
 
+        if text == "🏷 مدیریت تخفیف‌ها":
+            show_discount_admin(chat)
+            return
+
         if text == "📥 ثبت محصول با کپشن":
             begin_product_intake(user, chat)
             return
@@ -3549,6 +3626,29 @@ def process_callback(callback):
     # ----------------------------------------------
     # عمومی
     # ----------------------------------------------
+
+    if data == "discount_campaign_create":
+        if not admin_required(user):
+            send(chat,"دسترسی مدیریت معتبر نیست.")
+            return
+        set_admin_state(user,"admin_discount_campaign_title",{})
+        send(chat,"نام کمپین یا جشنواره را وارد کن:")
+        return
+    if data.startswith("discount_campaign_toggle:"):
+        if not admin_required(user):
+            send(chat,"دسترسی مدیریت معتبر نیست.")
+            return
+        campaign_id=safe_int(data.split(":",1)[1])
+        current=next((x for x in db.list_discount_campaigns() if int(x["id"])==campaign_id),None)
+        if not current:
+            send(chat,"کمپین پیدا نشد.")
+            return
+        status="paused" if current["status"]=="active" else "active"
+        db.set_discount_campaign_status(campaign_id,status)
+        db.admin_log(user,"discount_campaign_status",f"campaign_id={campaign_id};status={status}")
+        show_discount_admin(chat)
+        return
+
 
     if data == "menu":
         send(
