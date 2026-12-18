@@ -801,31 +801,33 @@ def show_product(chat, product_id):
 
 def show_cart(user, chat):
     items = db.cart(user)
-
     if not items:
         send(chat, "🧺 سبد خرید شما خالی است.", main_menu())
         return
 
-    total = 0
+    code = discounts.get_cart_code(user)
+    result = discounts.preview(user, items, get_shipping_cost("post"), code)
     lines = ["🧺 سبد خرید شما:\n"]
-
     for item in items:
-        title = item.get("product_title", "محصول")
-        variant = item.get("variant_title", "")
-        quantity = safe_int(item.get("quantity"))
-        line_total = safe_int(item.get("line_total"))
-
-        total += line_total
-
         lines.append(
-            f"• {title} - {variant}\n"
-            f"  تعداد: {quantity}\n"
-            f"  قیمت: {money(line_total)}\n"
+            f"• {item.get('product_title', 'محصول')} - {item.get('variant_title', '')}\n"
+            f"  تعداد: {safe_int(item.get('quantity'))}\n"
+            f"  قیمت پایه: {money(item.get('line_total'))}\n"
         )
-
-    lines.append(f"\nمبلغ کالاها: {money(total)}")
-
-    send(chat, "\n".join(lines), cart_menu())
+    lines.extend([
+        f"\nمبلغ پایه کالاها: {money(result['base_subtotal'])}",
+        f"تخفیف کالاها: {money(result['item_discount'])}",
+        f"تخفیف کد: {money(result['cart_discount'])}",
+        f"کد فعال: {result['code'] or 'ندارد'}",
+        f"تخفیف ارسال (برآورد پست): {money(result['shipping_discount'])}",
+        f"مبلغ کالاها پس از تخفیف: {money(result['payable_subtotal'])}",
+    ])
+    send(chat, "\n".join(lines), inline([
+        [{"text": "🏷 ثبت کد تخفیف", "callback_data": "discount_code"}],
+        [{"text": "🗑 حذف کد تخفیف", "callback_data": "discount_code_remove"}],
+        [{"text": "✅ ادامه خرید و ثبت سفارش", "callback_data": "checkout"}],
+        [{"text": "🧹 خالی‌کردن سبد", "callback_data": "cart_clear"}],
+    ]))
 
 
 def start_checkout(user, chat):
