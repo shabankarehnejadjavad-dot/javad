@@ -1205,6 +1205,12 @@ def process_customer_state(user, chat, message):
             send(chat, "ثبت سفارش ناموفق بود.")
             return True
 
+        saved_order = db.get_order(order_id) or {}
+        total = safe_int(saved_order.get("total"))
+        final_total = safe_int(saved_order.get("final_total"))
+        shipping_cost = safe_int(saved_order.get("shipping_cost"))
+        discount_total = safe_int(saved_order.get("discount_total"))
+        shipping_discount = safe_int(saved_order.get("shipping_discount"))
         clear_state(user)
         db.set_state(user, "receipt", {"order_id": order_id})
 
@@ -1213,7 +1219,6 @@ def process_customer_state(user, chat, message):
         if not payment_info:
             payment_info = config.PAYMENT_INFO
 
-        final_total = total + shipping_cost
         shipping_title = (
             "پست پیشتاز"
             if shipping_method == "post"
@@ -1224,9 +1229,10 @@ def process_customer_state(user, chat, message):
             chat,
             f"✅ سفارش شما ثبت شد.\n"
             f"شماره سفارش: {order_id}\n"
-            f"مبلغ کالاها: {money(total)}\n"
+            f"مبلغ کالاها قبل از تخفیف: {money(total)}\n"
+            f"مجموع تخفیف: {money(discount_total)}\n"
             f"روش ارسال: {shipping_title}\n"
-            f"هزینه ارسال: {money(shipping_cost)}\n"
+            f"هزینه ارسال پس از تخفیف: {money(max(0, shipping_cost - shipping_discount))}\n"
             f"مبلغ نهایی: {money(final_total)}\n\n"
             f"اطلاعات پرداخت:\n{payment_info}\n\n"
             "پس از پرداخت، تصویر رسید را همین‌جا ارسال کنید."
