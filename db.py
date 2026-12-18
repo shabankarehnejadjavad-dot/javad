@@ -1722,6 +1722,8 @@ def create_order(user_id, order_info):
                 v.price,
                 v.cost_price,
                 p.category AS category,
+                p.min_profit_amount,
+                p.min_margin_bps,
                 v.stock,
                 v.attributes AS variant_attributes,
                 p.title AS product_title,
