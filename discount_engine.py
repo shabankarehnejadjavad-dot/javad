@@ -102,7 +102,9 @@ def _eligible(rule: dict, items: list[dict], subtotal: int, customer: dict, now:
 def _profit_safe_amount(item: dict, proposed: int, settings: dict) -> int:
     cost = item.get("cost_price")
     if cost is None:
-        return 0
+        # Unknown acquisition cost does not block a price-based discount.
+        # Profit cannot be guaranteed, so only the selling-price cap applies.
+        return min(max(0, proposed), max(0, _int(item.get("unit_price", item.get("price")))))
     cost = max(0, _int(cost))
     price = max(0, _int(item.get("unit_price", item.get("price"))))
     min_profit = max(_int(settings.get("min_profit_amount")), _int(item.get("min_profit_amount")))
@@ -116,16 +118,19 @@ def _profit_safe_amount(item: dict, proposed: int, settings: dict) -> int:
 
 
 def _cart_profit_room(items: list[dict], item_discounts: list[int], settings: dict) -> int:
-    # A cart-wide discount cannot be safely allocated if any item has unknown cost.
-    if any(item.get("cost_price") is None for item in items):
-        return 0
+    # Known costs retain their configured profit floor. Unknown-cost lines
+    # contribute their remaining selling price, because no cost-based floor
+    # can be calculated for them.
     room = 0
     for index, item in enumerate(items):
         quantity = max(0, _int(item.get("quantity")))
-        if not quantity or item.get("cost_price") is None:
+        if not quantity:
             continue
         unit = max(0, _int(item.get("unit_price", item.get("price"))))
         already = item_discounts[index] // quantity
+        if item.get("cost_price") is None:
+            room += max(0, unit - already) * quantity
+            continue
         cost = max(0, _int(item.get("cost_price")))
         min_profit = max(_int(settings.get("min_profit_amount")), _int(item.get("min_profit_amount")))
         min_margin = max(_int(settings.get("min_margin_bps")), _int(item.get("min_margin_bps")))
@@ -139,8 +144,6 @@ def _cart_profit_room(items: list[dict], item_discounts: list[int], settings: di
 def _apply_item_rule(rule: dict, items: list[dict], eligible: list[int], settings: dict) -> tuple[list[int], int]:
     discounts = [0] * len(items)
     if rule.get("scope") == "cart":
-        if any(items[i].get("cost_price") is None for i in eligible):
-            return discounts, 0
         base = sum(
             max(0, _int(items[i].get("unit_price", items[i].get("price"))))
             * max(0, _int(items[i].get("quantity"))) for i in eligible
@@ -284,4 +287,8 @@ def calculate(items: list[dict], rules: list[dict], shipping_cost: int = 0,
         "item_discounts": item_discounts,
         "applied": applied,
         "code": normalized_code or None,
+        "unknown_cost_items": sum(
+            1 for item in items
+            if item.get("cost_price") is None and max(0, _int(item.get("quantity"))) > 0
+        ),
     }
