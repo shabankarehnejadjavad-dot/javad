@@ -4094,6 +4094,7 @@ def process_callback(callback):
         "edit_variants:",
         "variant_title:",
         "variant_price:",
+        "variant_cost_price:",
         "variant_stock:",
         "variant_attrs:",
         "add_variant:",
