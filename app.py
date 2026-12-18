@@ -2257,7 +2257,7 @@ def show_discount_dashboard(chat):
             "text": f"#{campaign['id']} | {campaign['name']} | {campaign['status']}",
             "callback_data": f"discount_campaign_view:{campaign['id']}"
         }])
-        if campaign["status"] in ("active", "paused"):
+        if campaign["status"] in ("draft", "active", "paused"):
             rows.append([{
                 "text": "⏸ توقف / ▶️ فعال‌سازی",
                 "callback_data": f"discount_campaign_toggle:{campaign['id']}"
