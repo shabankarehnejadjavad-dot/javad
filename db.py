@@ -3067,17 +3067,6 @@ def get_campaign_studio_items(campaign_id):
             item = dict(row)
             product_id = int(item["product_id"])
             variant_id = int(item["variant_id"])
-            if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
-                skipped_no_stock += 1
-                continue
-            image_ids = image_map.get(product_id) or (
-                [str(item.get("image_file_id") or "").strip()]
-                if str(item.get("image_file_id") or "").strip() else []
-            )
-            if not image_ids:
-                missing_images += 1
-                continue
-
             matching_rules = []
             for candidate_rule in rules:
                 candidate_scope = candidate_rule.get("scope")
@@ -3092,6 +3081,17 @@ def get_campaign_studio_items(campaign_id):
                     matching_rules.append(candidate_rule)
             if not matching_rules:
                 skipped_no_matching_rule += 1
+                continue
+
+            if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
+                skipped_no_stock += 1
+                continue
+            image_ids = image_map.get(product_id) or (
+                [str(item.get("image_file_id") or "").strip()]
+                if str(item.get("image_file_id") or "").strip() else []
+            )
+            if not image_ids:
+                missing_images += 1
                 continue
 
             cost = _discount_cost_for_variant(con, variant_id, item.get("cost_price"))
