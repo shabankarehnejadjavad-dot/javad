@@ -15,6 +15,11 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # Non-secret placeholders are sufficient for importing config in tests.
+      BALE_BOT_TOKEN: "ci-test-token"
+      ADMIN_ID: "123456789"
+      POLLING_TIMEOUT: "30"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
