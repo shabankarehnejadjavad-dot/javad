@@ -3354,6 +3354,10 @@ def process_message(message):
 
     if admin_required(user):
 
+        if text == "🏷 مدیریت تخفیف‌ها و جشنواره‌ها":
+            show_discount_dashboard(chat)
+            return
+
         if text == "🤖 تنظیمات هویت ربات":
             send(chat, "🤖 تنظیمات هویت ربات گام استایل:", bot_identity_menu())
             return
