@@ -17,10 +17,12 @@ def now():
 
 @contextmanager
 def connect():
-    DB.parent.mkdir(parents=True, exist_ok=True)
+    # Tests and migration tools may override DB with either str or Path.
+    db_path = Path(DB)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
 
     con = sqlite3.connect(
-        str(DB),
+        str(db_path),
         timeout=20
     )
 
