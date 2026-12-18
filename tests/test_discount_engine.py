@@ -29,7 +29,7 @@ class DiscountEngineTests(unittest.TestCase):
     def test_percent_uses_basis_points_and_profit_floor(self):
         quote = engine.calculate(
             [self.item()], [self.rule()],
-            settings={"min_profit_amount": 100_000, "min_margin_bps": 1000},
+            settings={"min_profit_amount": 400_000, "min_margin_bps": 1000},
             now=NOW,
         )
         self.assertEqual(quote["item_discount"], 100_000)
