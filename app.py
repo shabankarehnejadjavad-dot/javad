@@ -579,11 +579,7 @@ def send_campaign_studio_preview(user, chat, payload):
     items = result["items"]
     if not items:
         clear_state(user)
-        note = "برای این کمپین محصولی با تخفیف مستقیم و تصویر ثبت‌شده پیدا نشد."
-        if result.get("non_product_rules"):
-            note += "\nاین کمپین قانون سبد خرید یا ارسال دارد؛ این قوانین به‌تنهایی قیمت یک محصول را تغییر نمی‌دهند."
-        if result.get("missing_images"):
-            note += f"\n{result['missing_images']} محصول مشمول، تصویر قابل استفاده ندارد."
+        note = campaign_studio.format_empty_campaign_diagnostics(result)
         send(chat, note, inline([[{"text": "🔙 بازگشت", "callback_data": "campaign_studio_home"}]]))
         return
 

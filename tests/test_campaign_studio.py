@@ -24,6 +24,28 @@ class CampaignStudioPosterTests(unittest.TestCase):
         self.assertEqual(image.format, "JPEG")
         self.assertEqual(image.size, (1080, 1080))
 
+    def test_empty_campaign_diagnostics_explain_missing_cost_and_profit_floor(self):
+        message = campaign_studio.format_empty_campaign_diagnostics({
+            "diagnostics": {
+                "missing_cost": 2,
+                "profit_floor": 1,
+                "missing_images": 3,
+                "no_stock": 0,
+            },
+            "non_product_rules": [],
+        })
+        self.assertIn("بدون قیمت خرید ثبت‌شده: 2", message)
+        self.assertIn("کف سود", message)
+        self.assertIn(": 1", message)
+        self.assertIn("قیمت خرید نامشخص را صفر فرض نمی‌کنیم", message)
+
+    def test_empty_campaign_diagnostics_explain_non_product_rules(self):
+        message = campaign_studio.format_empty_campaign_diagnostics({
+            "diagnostics": {},
+            "non_product_rules": ["cart", "shipping"],
+        })
+        self.assertIn("قانون سبد خرید یا ارسال", message)
+
     def test_invalid_source_image_is_rejected(self):
         with self.assertRaises(ValueError):
             campaign_studio.render_campaign_poster(

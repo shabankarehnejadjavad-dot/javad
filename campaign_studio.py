@@ -155,3 +155,43 @@ def render_campaign_poster(
     output = io.BytesIO()
     canvas.save(output, format="JPEG", quality=91, optimize=True)
     return output.getvalue()
+
+
+
+def format_empty_campaign_diagnostics(result: dict) -> str:
+    """Explain why no campaign products are eligible for poster generation."""
+    result = result or {}
+    diagnostics = result.get("diagnostics") or {}
+    lines = [
+        "برای این کمپین هنوز محصول واجد شرایط ساخت پوستر پیدا نشد.",
+        "",
+        "نتیجه بررسی:"
+    ]
+    labels = (
+        ("missing_cost", "تنوع‌های بدون قیمت خرید ثبت‌شده"),
+        ("profit_floor", "تنوع‌هایی که تخفیف از کف سود مجازشان عبور می‌کند"),
+        ("missing_images", "تنوع‌های بدون تصویر قابل استفاده"),
+        ("no_stock", "تنوع‌های بدون موجودی"),
+    )
+    has_detail = False
+    for key, label in labels:
+        count = int(diagnostics.get(key) or 0)
+        if count:
+            lines.append(f"• {label}: {count}")
+            has_detail = True
+    if result.get("non_product_rules"):
+        lines.append("• این کمپین قانون سبد خرید یا ارسال هم دارد؛ این قوانین به‌تنهایی قیمت یک محصول را کاهش نمی‌دهند.")
+        has_detail = True
+    if not has_detail:
+        lines.append("• قانون مستقیم فعال با محصول یا تنوع موجود تطبیق پیدا نکرده است، یا شرط دیگری مانع اعمال تخفیف شده است.")
+    if int(diagnostics.get("missing_cost") or 0):
+        lines.extend((
+            "",
+            "برای حفظ سود، قیمت خرید نامشخص را صفر فرض نمی‌کنیم. قیمت خرید تنوع‌های مربوط را در مدیریت محصولات ثبت کن."
+        ))
+    if int(diagnostics.get("profit_floor") or 0):
+        lines.extend((
+            "",
+            "برای مواردی که کف سود مانع شده، قیمت خرید و تنظیمات کف سود فروشگاه و محصول را بررسی کن؛ کف سود را صرفاً برای ساخت پوستر کاهش نده."
+        ))
+    return "\n".join(lines)
