@@ -99,6 +99,19 @@ def _profit_safe_amount(item: dict, proposed: int, settings: dict) -> int:
 
 def _apply_item_rule(rule: dict, items: list[dict], eligible: list[int], settings: dict) -> tuple[list[int], int]:
     discounts = [0] * len(items)
+    if rule.get("scope") == "cart":
+        base = sum(
+            max(0, _int(items[i].get("unit_price", items[i].get("price"))))
+            * max(0, _int(items[i].get("quantity"))) for i in eligible
+        )
+        safe_room = sum(
+            _profit_safe_amount(
+                items[i],
+                max(0, _int(items[i].get("unit_price", items[i].get("price")))),
+                settings
+            ) * max(0, _int(items[i].get("quantity"))) for i in eligible
+        )
+        return discounts, min(_discount(base, rule), safe_room)
     for index in eligible:
         item = items[index]
         quantity = max(0, _int(item.get("quantity")))
