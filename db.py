@@ -3326,7 +3326,6 @@ def get_campaign_studio_items(campaign_id):
         return {
             "campaign": campaign,
             "items": items,
-            "missing_images": missing_images,
             "diagnostics": {
                 "no_stock": skipped_no_stock,
                 "unknown_cost": unknown_cost_count,
