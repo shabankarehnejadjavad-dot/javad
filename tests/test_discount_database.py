@@ -226,6 +226,24 @@ class DiscountDatabaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             db.create_discount_code(other_campaign, self.rule_id, "WRONGREL")
 
+    def test_expired_order_cannot_accept_a_late_receipt(self):
+        order_id = self.create_order()
+        with db.connect() as con:
+            con.execute(
+                "UPDATE orders SET created_at='2000-01-01T00:00:00+00:00' WHERE id=?",
+                (order_id,),
+            )
+        self.assertFalse(db.submit_receipt(order_id, self.user_id, "late-receipt"))
+        self.assertEqual(db.get_order(order_id)["payment_status"], "expired")
+
+    def test_campaign_end_must_be_after_start(self):
+        with self.assertRaises(ValueError):
+            db.create_discount_campaign(
+                "زمان‌بندی نامعتبر",
+                starts_at="2026-12-30T00:00:00+00:00",
+                ends_at="2026-12-20T00:00:00+00:00",
+            )
+
     def test_scheduled_campaign_does_not_apply_before_start(self):
         campaign = db.create_discount_campaign(
             "کمپین آینده", starts_at="2099-01-01T00:00:00+00:00"
