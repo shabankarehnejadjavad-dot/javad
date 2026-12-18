@@ -3806,7 +3806,7 @@ def process_callback(callback):
         if not current:
             send(chat,"کمپین پیدا نشد.")
             return
-        status="paused" if current["status"]=="active" else "active"
+        status="paused" if current["status"] in ("active","scheduled") else "active"
         db.set_discount_campaign_status(campaign_id,status)
         db.admin_log(user,"discount_campaign_status",f"campaign_id={campaign_id};status={status}")
         show_discount_admin(chat)
