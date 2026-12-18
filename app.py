@@ -2628,6 +2628,51 @@ def show_admin_out_of_stock_variants(chat, page=0):
     )
 
 
+
+def show_admin_missing_cost_variants(chat, page=0):
+    """Show active variants with missing direct or bundle-component purchase cost."""
+    page = max(0, int(page or 0))
+    page_size = 8
+    report = db.get_missing_cost_variants(page=page, page_size=page_size)
+    items, total, pages = report["items"], report["total"], report["pages"]
+    if total <= 0:
+        send(
+            chat,
+            "هیچ تنوع فعالی با قیمت خرید نامشخص پیدا نشد.",
+            inline([[{"text": "بازگشت به مدیریت محصولات", "callback_data": "admin_products"}]])
+        )
+        return
+    rows = []
+    for item in items:
+        title = str(item.get("product_title") or "محصول")[:22]
+        variant = str(item.get("variant_title") or "تنوع")[:18]
+        suffix = " · جزء ست" if item.get("usage_note") else ""
+        rows.append([{
+            "text": "📥 {} | {} · #{}{}".format(title, variant, item["variant_id"], suffix),
+            "callback_data": "admin_variant:{}".format(item["variant_id"])
+        }])
+    nav = []
+    if page > 0:
+        nav.append({"text": "قبلی", "callback_data": "admin_missing_cost:{}".format(page - 1)})
+    if page + 1 < pages:
+        nav.append({"text": "بعدی", "callback_data": "admin_missing_cost:{}".format(page + 1)})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "تازه‌سازی گزارش", "callback_data": "admin_missing_cost:{}".format(page)}])
+    rows.append([{"text": "بازگشت به مدیریت محصولات", "callback_data": "admin_products"}])
+    start = page * page_size + 1
+    end = min(start + len(items) - 1, total)
+    send(
+        chat,
+        "گزارش تنوع‌های بدون قیمت خرید\\n\\n"
+        "تعداد موارد: {}\\nنمایش {} تا {} از {}\\n\\n"
+        "روی هر مورد بزن و «ثبت قیمت خرید» را انتخاب کن. "
+        "برای اجزای ست، قیمت خرید باید روی خود تنوع جزء ثبت شود. "
+        "این گزارش هیچ قیمتی را خودکار تغییر نمی‌دهد.".format(total, start, end, total),
+        inline(rows)
+    )
+
+
 def show_admin_products(chat):
     products = db.list_products(active_only=False)
 
@@ -2635,7 +2680,7 @@ def show_admin_products(chat):
         send(chat, "محصولی ثبت نشده است.", admin_home())
         return
 
-    rows = [[{"text": "📭 گزارش تنوع‌های ناموجود", "callback_data": "admin_out_stock:0"}]]
+    rows = [[{"text": "📭 گزارش تنوع‌های ناموجود", "callback_data": "admin_out_stock:0"}], [{"text": "📥 گزارش تنوع‌های بدون قیمت خرید", "callback_data": "admin_missing_cost:0"}]]
 
     for product in products:
         status = "فعال" if product.get("active") else "غیرفعال"
@@ -5645,6 +5690,7 @@ def process_callback(callback):
         "admin_guide:",
         "admin_products",
         "admin_out_stock:",
+        "admin_missing_cost:",
         "admin_product:",
         "publish_product:",
         "admin_variant:",
@@ -5728,6 +5774,11 @@ def process_callback(callback):
     if data.startswith("admin_out_stock:"):
         page = safe_int(data.split(":", 1)[1], 0)
         show_admin_out_of_stock_variants(chat, page)
+        return
+
+    if data.startswith("admin_missing_cost:"):
+        page = safe_int(data.split(":", 1)[1], 0)
+        show_admin_missing_cost_variants(chat, page)
         return
 
     if data == "admin_products":
