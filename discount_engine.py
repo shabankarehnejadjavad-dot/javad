@@ -327,7 +327,8 @@ def _discount_for(rule: sqlite3.Row, subtotal: int, quantity: int) -> int:
 
 def calculate(con: sqlite3.Connection, user_id: int, items: list[dict],
               shipping_cost: int = 0, code: str = "") -> dict:
-    init_schema(con)
+    # Schema is initialized once at bot startup. Never executescript inside
+    # the order transaction: sqlite executescript commits pending transactions.
     now = _now()
     normalized_code = normalize_code(code)
     enriched = [dict(x) for x in items]
@@ -411,8 +412,10 @@ def calculate(con: sqlite3.Connection, user_id: int, items: list[dict],
         "items": [{"variant_id": int(x["variant_id"]), "discount": chosen_items[i],
                    "original_price": int(x["price"]), "quantity": int(x["quantity"]),
                    "cost_price": x.get("cost_price")} for i, x in enumerate(enriched)],
-        "campaign_id": int(best_product[1]["id"]) if best_product[1] else None,
-        "rule_id": int(best_product[2]["id"]) if best_product[2] else None,
+        "campaign_id": (int(best_product[1]["id"]) if best_product[1] else
+                       (int(code_row["campaign_id"]) if code_row else None)),
+        "rule_id": (int(best_product[2]["id"]) if best_product[2] else
+                    (int(code_row["rule_id"]) if code_row else None)),
         "code_id": int(code_row["id"]) if code_row else None,
         "shipping_rule_id": int(shipping_rule["id"]) if shipping_rule else None,
         "explanation": []
