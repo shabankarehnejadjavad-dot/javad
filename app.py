@@ -62,6 +62,8 @@ def set_bot_enabled(enabled):
 def admin_home():
     keyboard = base_admin_home()
     rows = keyboard.setdefault("keyboard", [])
+    if not any(any(isinstance(b, dict) and b.get("text") == "📊 ورود قیمت خرید از اکسل" for b in row) for row in rows if isinstance(row, list)):
+        rows.insert(3, [{"text": "📊 ورود قیمت خرید از اکسل"}])
     if not any(any(isinstance(b, dict) and b.get("text") == "🏷 مدیریت تخفیف‌ها" for b in row) for row in rows if isinstance(row, list)):
         rows.insert(2, [{"text": "🏷 مدیریت تخفیف‌ها"}])
 
