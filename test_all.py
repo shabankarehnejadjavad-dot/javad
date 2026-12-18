@@ -794,8 +794,6 @@ class ErrorAndSecurityTests(IsolatedDBMixin, unittest.TestCase):
         self.assertTrue(db.get_order_items(order_id))
 
 
-def load_tests(loader, tests, pattern):
-    return unittest.defaultTestLoader.loadTestsFromModule(__import__(__name__))
 
 
 if __name__ == "__main__":
