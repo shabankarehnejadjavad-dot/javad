@@ -227,6 +227,16 @@ def cart_menu():
     return inline([
         [
             {
+                "text": "🏷 ثبت کد تخفیف",
+                "callback_data": "discount_code"
+            },
+            {
+                "text": "🗑 حذف کد",
+                "callback_data": "discount_remove"
+            }
+        ],
+        [
+            {
                 "text": "✅ تکمیل خرید",
                 "callback_data": "checkout",
                 "style": "success"
