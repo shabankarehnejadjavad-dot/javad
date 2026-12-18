@@ -368,9 +368,6 @@ def init_db():
             description TEXT DEFAULT '',
             created_at TEXT DEFAULT ''
         );
-        """)
-
-
         CREATE TABLE IF NOT EXISTS discount_campaigns (
           id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'draft', starts_at TEXT DEFAULT '', ends_at TEXT DEFAULT '',
@@ -423,6 +420,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS discount_settings (
           key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0
         );
+        """)
 
         migrations = {
             "customers": {
