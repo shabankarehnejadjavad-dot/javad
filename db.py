@@ -443,6 +443,8 @@ def init_db():
 
                 # جدید
                 "category": "TEXT DEFAULT 'other'",
+            "min_profit_amount": "INTEGER NOT NULL DEFAULT 0",
+            "min_margin_bps": "INTEGER NOT NULL DEFAULT 0",
                 "attributes": "TEXT DEFAULT '{}'",
 
                 "active": "INTEGER DEFAULT 1",
@@ -842,6 +844,8 @@ def update_product(product_id, **fields):
         "image_file_id",
         "active",
         "category",
+        "min_profit_amount",
+        "min_margin_bps",
         "attributes",
         "original_caption",
     }
@@ -1465,6 +1469,8 @@ def cart(user_id):
                 v.price,
                 v.cost_price,
                 p.category AS category,
+                p.min_profit_amount,
+                p.min_margin_bps,
                 v.stock,
                 v.product_id,
                 p.title AS product_title,
@@ -1685,6 +1691,7 @@ def _discount_quote_in_transaction(con, user_id, items, shipping_cost):
         "variant_id": int(item["variant_id"]), "product_id": int(item["product_id"]),
         "category": item["category"], "quantity": int(item["quantity"]),
         "unit_price": int(item["price"]), "cost_price": item["cost_price"],
+        "min_profit_amount": item["min_profit_amount"], "min_margin_bps": item["min_margin_bps"],
     } for item in items]
     quote = discount_engine.calculate(
         normalized_items, rules, shipping_cost=shipping_cost, code=code or None,
@@ -2676,7 +2683,7 @@ def preview_cart_discount(user_id, shipping_cost=0):
     with connect() as con:
         items=con.execute("""
             SELECT c.variant_id,c.quantity,v.product_id,v.title AS variant_title,v.price,
-                   v.cost_price,p.title AS product_title,p.category,p.active AS product_active,
+                   v.cost_price,p.title AS product_title,p.category,p.min_profit_amount,p.min_margin_bps,p.active AS product_active,
                    v.active AS variant_active
             FROM carts c JOIN variants v ON v.id=c.variant_id
             JOIN products p ON p.id=v.product_id WHERE c.user_id=?
@@ -2736,3 +2743,16 @@ def get_discount_settings():
     with connect() as con:
         values={r["key"]:int(r["value"] or 0) for r in con.execute("SELECT key,value FROM discount_settings").fetchall()}
     return {"min_profit_amount":values.get("min_profit_amount",0),"min_margin_bps":values.get("min_margin_bps",0)}
+
+
+def set_product_profit_floor(product_id, min_profit_amount=0, min_margin_bps=0):
+    amount=int(min_profit_amount)
+    margin=int(min_margin_bps)
+    if amount<0 or margin<0 or margin>=10000:
+        raise ValueError("کف سود محصول نامعتبر است.")
+    with connect() as con:
+        cur=con.execute(
+            "UPDATE products SET min_profit_amount=?,min_margin_bps=?,updated_at=? WHERE id=?",
+            (amount,margin,now(),int(product_id))
+        )
+        return cur.rowcount>0
