@@ -2228,6 +2228,10 @@ def show_admin_variant(chat, variant_id):
                 "callback_data": f"variant_price:{variant_id}"
             }],
             [{
+                "text": "📥 ثبت قیمت خرید",
+                "callback_data": f"variant_cost_price:{variant_id}"
+            }],
+            [{
                 "text": "📥 قیمت خرید",
                 "callback_data": f"variant_cost_price:{variant_id}"
             }],
@@ -4320,6 +4324,11 @@ def process_callback(callback):
             "price",
             "admin_variant_price",
             "قیمت جدید را وارد کنید:"
+        ),
+        "variant_cost_price": (
+            "cost_price",
+            "admin_variant_cost_price",
+            "قیمت خرید واقعی این تنوع را به تومان وارد کنید. برای حذف، 0 بفرستید:"
         ),
         "variant_stock": (
             "stock",
