@@ -3061,7 +3061,6 @@ def get_campaign_studio_items(campaign_id):
         missing_images = 0
         skipped_no_stock = 0
         skipped_missing_cost = 0
-        skipped_no_matching_rule = 0
         skipped_profit_floor = 0
         for row in product_rows:
             item = dict(row)
@@ -3080,7 +3079,6 @@ def get_campaign_studio_items(campaign_id):
                 ):
                     matching_rules.append(candidate_rule)
             if not matching_rules:
-                skipped_no_matching_rule += 1
                 continue
 
             if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
@@ -3252,7 +3250,6 @@ def get_campaign_studio_items(campaign_id):
             "diagnostics": {
                 "no_stock": skipped_no_stock,
                 "missing_cost": skipped_missing_cost,
-                "no_matching_rule": skipped_no_matching_rule,
                 "profit_floor": skipped_profit_floor,
                 "missing_images": missing_images,
             },
