@@ -33,6 +33,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Compile application modules
-        run: python -m py_compile app.py db.py discount_engine.py keyboards.py
+        run: python -m py_compile app.py db.py discount_engine.py keyboards.py campaign_studio.py
       - name: Run discount and integration tests
         run: python -m unittest discover -s tests -v

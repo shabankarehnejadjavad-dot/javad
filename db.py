@@ -2961,3 +2961,267 @@ def set_product_profit_floor(product_id, min_profit_amount=0, min_margin_bps=0):
             (amount,margin,now(),int(product_id))
         )
         return cur.rowcount>0
+
+
+def get_campaign_studio_items(campaign_id):
+    """Return profit-safe, item-level offers for one campaign and poster metadata."""
+    campaign_id = int(campaign_id)
+    with connect() as con:
+        campaign_row = con.execute(
+            "SELECT * FROM discount_campaigns WHERE id=?", (campaign_id,)
+        ).fetchone()
+        if not campaign_row:
+            return None
+        campaign = dict(campaign_row)
+
+        rule_rows = con.execute(
+            "SELECT * FROM discount_rules WHERE campaign_id=? AND status='active' ORDER BY priority DESC,id",
+            (campaign_id,)
+        ).fetchall()
+
+        rules = []
+        code_by_rule = {}
+        for row in rule_rows:
+            rule = dict(row)
+            if rule.get("scope") not in ("product", "variant", "category"):
+                continue
+            targets = con.execute(
+                "SELECT target_type,target_id FROM discount_rule_targets WHERE rule_id=?",
+                (int(rule["id"]),)
+            ).fetchall()
+            rule["target_ids"] = [
+                str(t["target_id"]) if t["target_type"] == "category" else int(t["target_id"])
+                for t in targets
+            ]
+            if not rule["target_ids"]:
+                continue
+            rule["campaign_id"] = campaign_id
+            rule["title"] = campaign.get("title") or rule.get("title") or "تخفیف کمپین"
+            # Scheduled campaigns can be designed before their start date.
+            # Publishing is independently guarded by the campaign window below.
+            rule["studio_min_order_amount"] = int(rule.get("min_order_amount") or 0)
+            rule["studio_min_quantity"] = int(rule.get("min_quantity") or 0)
+            rule["studio_new_customer_only"] = bool(rule.get("new_customer_only"))
+            rule["starts_at"] = ""
+            rule["ends_at"] = ""
+            rule["min_order_amount"] = 0
+            rule["min_quantity"] = 0
+            rule["allow_stacking"] = bool(rule.get("allow_stacking") and campaign.get("allow_stacking"))
+            rule["requires_code"] = bool(rule.get("requires_code"))
+            if rule["requires_code"]:
+                code_rows = con.execute(
+                    "SELECT * FROM discount_codes WHERE campaign_id=? AND rule_id=? AND status='active' ORDER BY id",
+                    (campaign_id, int(rule["id"]))
+                ).fetchall()
+                usable_codes = []
+                for code_row in code_rows:
+                    code_data = dict(code_row)
+                    used_count = int(con.execute(
+                        "SELECT COUNT(*) FROM discount_redemptions WHERE code_id=? AND status IN ('reserved','consumed')",
+                        (int(code_data["id"]),)
+                    ).fetchone()[0])
+                    cap = int(code_data.get("max_uses") or 0)
+                    if cap and used_count >= cap:
+                        continue
+                    usable_codes.append(code_data)
+                if not usable_codes:
+                    continue
+                code_by_rule[int(rule["id"])] = usable_codes
+            else:
+                code_by_rule[int(rule["id"])] = []
+            rules.append(rule)
+
+        product_rows = con.execute("""
+            SELECT p.id AS product_id,p.title AS product_title,p.category,
+                   p.min_profit_amount,p.min_margin_bps,p.image_file_id,
+                   v.id AS variant_id,v.title AS variant_title,v.price,v.cost_price,v.stock
+            FROM products p
+            JOIN variants v ON v.product_id=p.id
+            WHERE p.active=1 AND v.active=1
+            ORDER BY p.id DESC,v.id
+        """).fetchall()
+
+        image_map = {}
+        for row in con.execute(
+            "SELECT product_id,file_id FROM product_images ORDER BY position,id"
+        ).fetchall():
+            file_id = str(row["file_id"] or "").strip()
+            if file_id:
+                image_map.setdefault(int(row["product_id"]), []).append(file_id)
+
+        settings = {
+            r["key"]: int(r["value"] or 0)
+            for r in con.execute("SELECT key,value FROM discount_settings").fetchall()
+        }
+        settings.setdefault("min_profit_amount", 0)
+        settings.setdefault("min_margin_bps", 0)
+
+        current = datetime.now(timezone.utc)
+        items = []
+        missing_images = 0
+        for row in product_rows:
+            item = dict(row)
+            product_id = int(item["product_id"])
+            variant_id = int(item["variant_id"])
+            if _effective_variant_stock(con, variant_id, item.get("stock")) <= 0:
+                continue
+            image_ids = image_map.get(product_id) or (
+                [str(item.get("image_file_id") or "").strip()]
+                if str(item.get("image_file_id") or "").strip() else []
+            )
+            if not image_ids:
+                missing_images += 1
+                continue
+
+            cost = _discount_cost_for_variant(con, variant_id, item.get("cost_price"))
+            engine_item = {
+                "product_id": product_id,
+                "variant_id": variant_id,
+                "category": str(item.get("category") or "other"),
+                "quantity": 1,
+                "unit_price": int(item.get("price") or 0),
+                "cost_price": cost,
+                "min_profit_amount": int(item.get("min_profit_amount") or 0),
+                "min_margin_bps": int(item.get("min_margin_bps") or 0),
+            }
+
+            code_options = [None]
+            for rule in rules:
+                for code_row in code_by_rule.get(int(rule["id"]), []):
+                    code_options.append(str(code_row.get("normalized_code") or code_row.get("code") or ""))
+
+            best_quote = None
+            best_code = None
+            for code in dict.fromkeys(code_options):
+                candidate_rules = []
+                for rule in rules:
+                    if rule.get("requires_code"):
+                        matching = [
+                            c for c in code_by_rule.get(int(rule["id"]), [])
+                            if code and str(c.get("normalized_code") or c.get("code") or "") == code
+                        ]
+                        if not matching:
+                            continue
+                        code_row = matching[0]
+                        candidate = dict(rule)
+                        candidate["code"] = code
+                        candidate["code_starts_at"] = ""
+                        candidate["code_ends_at"] = ""
+                        candidate_rules.append(candidate)
+                    else:
+                        candidate_rules.append(dict(rule))
+                quote = discount_engine.calculate(
+                    [engine_item], candidate_rules, code=code,
+                    customer={"has_paid_order": False}, settings=settings
+                )
+                if quote.get("item_discount", 0) > (best_quote or {}).get("item_discount", 0):
+                    best_quote = quote
+                    best_code = code
+
+            if not best_quote or int(best_quote.get("item_discount") or 0) <= 0:
+                continue
+
+            applied_ids = {
+                int(a["rule_id"]) for a in best_quote.get("applied", [])
+                if a.get("rule_id") is not None
+            }
+            applied_rules = [r for r in rules if int(r["id"]) in applied_ids]
+            conditions = []
+            for rule in applied_rules:
+                minimum = int(rule.get("studio_min_order_amount") or 0)
+                quantity = int(rule.get("studio_min_quantity") or 0)
+                if minimum:
+                    conditions.append("حداقل مبلغ سبد: {:,} تومان".format(minimum))
+                if quantity:
+                    conditions.append("حداقل تعداد: {}".format(quantity))
+                if rule.get("studio_new_customer_only"):
+                    conditions.append("ویژه مشتریان جدید")
+            old_price = int(item.get("price") or 0)
+            discount_amount = int(best_quote["item_discount"])
+            new_price = max(0, old_price - discount_amount)
+            discount_percent = int(round(discount_amount * 100 / old_price)) if old_price else 0
+            code_required = any(r.get("requires_code") for r in applied_rules)
+            code_publishable = True
+            if code_required and best_code:
+                for rule in applied_rules:
+                    if not rule.get("requires_code"):
+                        continue
+                    matched_code = next((
+                        c for c in code_by_rule.get(int(rule["id"]), [])
+                        if str(c.get("normalized_code") or c.get("code") or "") == best_code
+                    ), None)
+                    if not matched_code:
+                        code_publishable = False
+                        continue
+                    code_start = str(matched_code.get("starts_at") or "")
+                    code_end = str(matched_code.get("ends_at") or "")
+                    try:
+                        parsed_start = datetime.fromisoformat(code_start.replace("Z", "+00:00")) if code_start else None
+                        parsed_end = datetime.fromisoformat(code_end.replace("Z", "+00:00")) if code_end else None
+                        if parsed_start and parsed_start.tzinfo is None:
+                            parsed_start = parsed_start.replace(tzinfo=timezone.utc)
+                        if parsed_end and parsed_end.tzinfo is None:
+                            parsed_end = parsed_end.replace(tzinfo=timezone.utc)
+                        if parsed_start and current < parsed_start:
+                            code_publishable = False
+                        if parsed_end and current >= parsed_end:
+                            code_publishable = False
+                    except (TypeError, ValueError):
+                        code_publishable = False
+
+            items.append({
+                "product_id": product_id,
+                "product_title": str(item.get("product_title") or "محصول"),
+                "variant_id": variant_id,
+                "variant_title": str(item.get("variant_title") or "تنوع"),
+                "category": str(item.get("category") or "other"),
+                "old_price": old_price,
+                "new_price": new_price,
+                "discount_amount": discount_amount,
+                "discount_percent": discount_percent,
+                "image_file_ids": image_ids,
+                "code": best_code if code_required else "",
+                "code_publishable": bool(code_publishable),
+                "conditions": list(dict.fromkeys(conditions)),
+                "rule_titles": [str(r.get("title") or "") for r in applied_rules],
+            })
+
+        items.sort(key=lambda x: (x["discount_amount"], x["discount_percent"]), reverse=True)
+
+        starts_at = str(campaign.get("starts_at") or "")
+        ends_at = str(campaign.get("ends_at") or "")
+        in_window = True
+        try:
+            start_dt = datetime.fromisoformat(starts_at.replace("Z", "+00:00")) if starts_at else None
+            end_dt = datetime.fromisoformat(ends_at.replace("Z", "+00:00")) if ends_at else None
+            if start_dt and start_dt.tzinfo is None:
+                start_dt = start_dt.replace(tzinfo=timezone.utc)
+            if end_dt and end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=timezone.utc)
+            if start_dt and current < start_dt:
+                in_window = False
+            if end_dt and current >= end_dt:
+                in_window = False
+        except (TypeError, ValueError):
+            in_window = False
+
+        usage = int(con.execute(
+            "SELECT COUNT(*) FROM campaign_redemptions WHERE campaign_id=? AND status IN ('reserved','consumed')",
+            (campaign_id,)
+        ).fetchone()[0])
+        max_uses = int(campaign.get("max_uses") or 0)
+        capacity_ok = not max_uses or usage < max_uses
+        publishable = campaign.get("status") in ("active", "scheduled") and in_window and capacity_ok
+
+        non_product_rules = [
+            str(r["scope"]) for r in rule_rows
+            if str(r["scope"]) in ("cart", "shipping")
+        ]
+        return {
+            "campaign": campaign,
+            "items": items,
+            "missing_images": missing_images,
+            "non_product_rules": non_product_rules,
+            "usage": usage,
+            "publishable": bool(publishable),
+        }
