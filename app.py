@@ -2313,6 +2313,34 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
 
+    if state == "admin_cost_price_import":
+        if text.strip().lower() == "/cancel":
+            clear_state(user)
+            send(chat, "ورود قیمت‌ها لغو شد.", admin_home())
+            return True
+        rows=[]
+        try:
+            for line in text.splitlines():
+                line=line.strip()
+                if not line:
+                    continue
+                parts=[x.strip() for x in re.split(r"[,;\\t]",line)]
+                if len(parts)<2:
+                    raise ValueError("هر ردیف باید دو ستون شناسه و قیمت خرید داشته باشد.")
+                left=normalize_digits(parts[0]).strip()
+                right=normalize_digits(parts[1]).replace(",","").strip()
+                if not left.isdigit() or not right.isdigit():
+                    if not rows and ("شناسه" in parts[0] or "id" in parts[0].lower()):
+                        continue
+                    raise ValueError("شناسه و قیمت باید عدد صحیح باشند.")
+                rows.append((int(left),int(right)))
+            count=db.import_variant_cost_prices(rows,user)
+            clear_state(user)
+            send(chat,f"ورود گروهی قیمت خرید با موفقیت انجام شد. تعداد ردیف: {count}",admin_home())
+        except Exception as exc:
+            send(chat,f"ورود انجام نشد و هیچ تغییری ثبت نشد: {exc}\\nاطلاعات را اصلاح و دوباره ارسال کن یا /cancel را بفرست.")
+        return True
+
     if state == "admin_discount_campaign_title":
         title = text.strip()
         if len(title) < 3:
@@ -3380,6 +3408,11 @@ def process_message(message):
             except Exception:
                 log.exception("Bot profile photo removal failed")
                 send(chat, "حذف تصویر پروفایل بازو ناموفق بود.")
+            return
+
+        if text == "📊 ورود قیمت خرید از اکسل":
+            set_admin_state(user, "admin_cost_price_import", {})
+            send(chat, "دو ستون شناسه تنوع و قیمت خرید را از Excel کپی و اینجا ارسال کن. هر ردیف: شناسه<TAB>قیمت خرید (تومان). ردیف عنوان ستون را هم می‌توانی بفرستی.")
             return
 
         if text == "🏷 مدیریت تخفیف‌ها":
