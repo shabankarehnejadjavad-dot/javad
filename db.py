@@ -2664,3 +2664,23 @@ def set_variant_cost_price(variant_id,cost_price,admin_id=None):
         if cur.rowcount:
             con.execute("INSERT INTO admin_logs(admin_id,action,details,created_at) VALUES(?,?,?,?)",(int(admin_id or 0),"variant_cost_price",f"variant_id={int(variant_id)};cost_price={cost_price}",now()))
         return cur.rowcount>0
+
+
+def preview_cart_discount(user_id, shipping_cost=0):
+    user_id=int(user_id)
+    with connect() as con:
+        items=con.execute("""
+            SELECT c.variant_id,c.quantity,v.product_id,v.title AS variant_title,v.price,
+                   v.cost_price,p.title AS product_title,p.category,p.active AS product_active,
+                   v.active AS variant_active
+            FROM carts c JOIN variants v ON v.id=c.variant_id
+            JOIN products p ON p.id=v.product_id WHERE c.user_id=?
+        """,(user_id,)).fetchall()
+        if not items:
+            return None
+        return _discount_quote_in_transaction(con,user_id,items,int(shipping_cost or 0))
+
+
+def remove_cart_discount_code(user_id):
+    with connect() as con:
+        con.execute("DELETE FROM cart_discount_codes WHERE user_id=?",(int(user_id),))
