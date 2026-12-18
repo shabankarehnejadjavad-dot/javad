@@ -138,16 +138,33 @@ def show_discount_admin(chat):
     campaigns = db.list_discount_campaigns()
     labels = {"draft":"پیش‌نویس","scheduled":"زمان‌بندی‌شده","active":"فعال","paused":"متوقف","ended":"پایان‌یافته","archived":"بایگانی"}
     lines = ["🏷 مدیریت تخفیف‌ها و جشنواره‌ها", ""]
-    rows = [[{"text":"➕ ایجاد کمپین جدید","callback_data":"discount_campaign_create"}]]
+    rows = [
+        [{"text":"➕ ایجاد کمپین جدید","callback_data":"discount_campaign_create"}],
+        [{"text":"📊 گزارش عملکرد تخفیف‌ها","callback_data":"discount_report"}],
+    ]
     if not campaigns:
         lines.append("هنوز کمپینی ساخته نشده است.")
     for item in campaigns[:15]:
         lines.append(f"#{item['id']} | {item['title']} | {labels.get(item['status'],item['status'])} | قوانین: {item['rules_count']} | کدها: {item['codes_count']}")
-        if item["status"] in ("active","paused","draft"):
-            label = "⏸ توقف" if item["status"] == "active" else "▶️ فعال‌سازی"
+        if item["status"] in ("active","paused","draft","scheduled"):
+            label = "⏸ توقف" if item["status"] in ("active","scheduled") else "▶️ فعال‌سازی"
             rows.append([{"text":f"{label} کمپین #{item['id']}","callback_data":f"discount_campaign_toggle:{item['id']}"}])
     rows.append([{"text":"🔙 بازگشت","callback_data":"admin_home"}])
     send(chat,"\n".join(lines),inline(rows))
+
+
+def show_discount_report(chat):
+    rows = db.discount_report()
+    lines = ["📊 گزارش عملکرد تخفیف‌ها", ""]
+    if not rows:
+        lines.append("هنوز تخفیف تأییدشده‌ای در سفارش‌ها ثبت نشده است.")
+    for item in rows:
+        lines.append(
+            f"#{item['campaign_id']} | {item['title']}\n"
+            f"سفارش‌های تأییدشده: {item['orders_count']} | "
+            f"تخفیف تخصیص‌یافته: {money(item['discount_amount'])}"
+        )
+    send(chat, "\n\n".join(lines), inline([[{"text":"🔙 بازگشت به تخفیف‌ها","callback_data":"discount_admin"}]]))
 
 
 # ==================================================
@@ -2391,13 +2408,35 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
     if state == "admin_discount_campaign_title":
-        title = text.strip()
-        if len(title) < 3:
-            send(chat, "نام کمپین باید حداقل سه نویسه باشد.")
-            return True
-        campaign_id = db.create_discount_campaign(title, allow_stacking=True)
-        db.set_state(user, "admin_discount_rule_input", {"campaign_id":campaign_id,"title":title})
-        send(chat, "قانون را بفرست:\nنوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\nنمونه: percent|1500|cart|0|0|300000|1|1")
+        try:
+            parts = [x.strip() for x in text.split("|")]
+            title = parts[0]
+            if len(title) < 3:
+                raise ValueError("نام کمپین باید حداقل سه نویسه باشد.")
+            starts_at = parts[1] if len(parts) > 1 else ""
+            ends_at = parts[2] if len(parts) > 2 else ""
+            max_uses = int(normalize_digits(parts[3])) if len(parts) > 3 and parts[3] else 0
+            max_per_customer = int(normalize_digits(parts[4])) if len(parts) > 4 and parts[4] else 0
+            campaign_id = db.create_discount_campaign(
+                title, starts_at=starts_at, ends_at=ends_at,
+                allow_stacking=True, max_uses=max_uses,
+                max_uses_per_customer=max_per_customer
+            )
+            payload = {
+                "campaign_id": campaign_id, "title": title,
+                "starts_at": starts_at, "scheduled": bool(starts_at)
+            }
+            db.set_state(user, "admin_discount_rule_input", payload)
+            send(
+                chat,
+                "قانون را بفرست:\n"
+                "نوع(percent/fixed)|مقدار|محدوده(cart/shipping/product/variant/category)|"
+                "حداقل مبلغ|حداقل تعداد|سقف تخفیف|کددار(0/1)|ترکیب‌پذیر(0/1)|شناسه هدف‌ها (اختیاری)\n"
+                "درصد برحسب صدم درصد است؛ ۱۵۰۰ یعنی ۱۵٪.\n"
+                "نمونه: percent|1500|cart|0|0|300000|1|1"
+            )
+        except Exception as exc:
+            send(chat, f"ساخت کمپین ناموفق بود: {exc}")
         return True
 
     if state == "admin_discount_rule_input":
@@ -2421,7 +2460,7 @@ def process_admin_state(user, chat, text, state, payload):
                 db.set_state(user,"admin_discount_code_input",payload)
                 send(chat,"کد را با قالب CODE|سقف کل استفاده|سقف هر مشتری بفرست. برای نامحدود 0 بگذار.")
             else:
-                db.set_discount_campaign_status(payload["campaign_id"],"active")
+                db.set_discount_campaign_status(payload["campaign_id"],"scheduled" if payload.get("scheduled") else "active")
                 db.admin_log(user,"discount_campaign_create",f"campaign_id={payload['campaign_id']};rule_id={rule_id}")
                 clear_state(user)
                 send(chat,"کمپین و قانون ساخته و فعال شدند.",admin_home())
@@ -2435,7 +2474,7 @@ def process_admin_state(user, chat, text, state, payload):
             if len(parts)!=3:
                 raise ValueError("قالب باید CODE|سقف کل|سقف هر مشتری باشد.")
             db.create_discount_code(payload["campaign_id"],payload["rule_id"],parts[0],int(normalize_digits(parts[1])),int(normalize_digits(parts[2])))
-            db.set_discount_campaign_status(payload["campaign_id"],"active")
+            db.set_discount_campaign_status(payload["campaign_id"],"scheduled" if payload.get("scheduled") else "active")
             db.admin_log(user,"discount_campaign_create",f"campaign_id={payload['campaign_id']};rule_id={payload['rule_id']};code={parts[0]}")
             clear_state(user)
             send(chat,"کمپین، قانون و کد ساخته و فعال شدند.",admin_home())
@@ -3479,6 +3518,10 @@ def process_message(message):
             show_discount_admin(chat)
             return
 
+        if text == "📊 گزارش عملکرد تخفیف‌ها":
+            show_discount_report(chat)
+            return
+
         if text == "📥 ثبت محصول با کپشن":
             begin_product_intake(user, chat)
             return
@@ -3734,7 +3777,25 @@ def process_callback(callback):
             send(chat,"دسترسی مدیریت معتبر نیست.")
             return
         set_admin_state(user,"admin_discount_campaign_title",{})
-        send(chat,"نام کمپین یا جشنواره را وارد کن:")
+        send(
+            chat,
+            "مشخصات کمپین را با | جدا کن:\\n"
+            "نام|شروع UTC اختیاری|پایان UTC اختیاری|سقف کل|سقف هر مشتری\\n"
+            "برای سقف نامحدود 0 بگذار. تاریخ‌ها ISO مانند 2026-12-20T00:00:00+00:00 هستند.\\n"
+            "نمونه: یلدای زمستانی|2026-12-20T00:00:00+00:00|2026-12-30T00:00:00+00:00|500|1"
+        )
+        return
+    if data == "discount_admin":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_discount_admin(chat)
+        return
+    if data == "discount_report":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_discount_report(chat)
         return
     if data.startswith("discount_campaign_toggle:"):
         if not admin_required(user):
