@@ -1,0 +1,40 @@
+name: Discount engine CI
+
+on:
+  push:
+    branches:
+      - feature/discount-engine-v1
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Non-secret placeholders are sufficient for importing config in tests.
+      BALE_BOT_TOKEN: "ci-test-token"
+      ADMIN_ID: "123456789"
+      POLLING_TIMEOUT: "30"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Compile application modules
+        run: python -m py_compile app.py db.py discount_engine.py keyboards.py
+      - name: Run discount tests
+        run: python -m unittest discover -s tests -v
+      - name: Run isolated unit and integration tests
+        run: python -m unittest discover -s tests -v
+# Re-run CI after fixing the regression test loader.
