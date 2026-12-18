@@ -2685,3 +2685,32 @@ def preview_cart_discount(user_id, shipping_cost=0):
 def remove_cart_discount_code(user_id):
     with connect() as con:
         con.execute("DELETE FROM cart_discount_codes WHERE user_id=?",(int(user_id),))
+
+
+def import_variant_cost_prices(rows, admin_id=None):
+    """Atomically import (variant_id, cost_price) rows copied from Excel."""
+    normalized=[]
+    seen=set()
+    for variant_id,cost_price in rows:
+        variant_id=int(variant_id)
+        cost_price=int(cost_price)
+        if variant_id<=0 or cost_price<0 or variant_id in seen:
+            raise ValueError("شناسه تکراری یا قیمت خرید نامعتبر است.")
+        seen.add(variant_id)
+        normalized.append((cost_price,variant_id))
+    if not normalized:
+        raise ValueError("هیچ ردیفی برای ورود وجود ندارد.")
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        ids=[variant_id for _,variant_id in normalized]
+        placeholders=",".join("?" for _ in ids)
+        found={int(r["id"]) for r in con.execute(
+            f"SELECT id FROM variants WHERE id IN ({placeholders})",ids
+        ).fetchall()}
+        missing=set(ids)-found
+        if missing:
+            raise ValueError("شناسه تنوع پیدا نشد: "+", ".join(map(str,sorted(missing))))
+        con.executemany("UPDATE variants SET cost_price=? WHERE id=?",normalized)
+        con.execute("INSERT INTO admin_logs(admin_id,action,details,created_at) VALUES(?,?,?,?)",
+            (int(admin_id or 0),"variant_cost_price_import",f"rows={len(normalized)}",now()))
+    return len(normalized)
