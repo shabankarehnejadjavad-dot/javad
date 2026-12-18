@@ -3143,10 +3143,15 @@ def process_admin_state(user, chat, text, state, payload):
                 return True
 
         try:
-            ok = db.update_variant(
-                variant_id,
-                **{field: value}
-            )
+            if field == "cost_price":
+                ok = db.set_variant_cost_price(
+                    variant_id, None if value == 0 else value, user
+                )
+            else:
+                ok = db.update_variant(
+                    variant_id,
+                    **{field: value}
+                )
 
         except Exception:
             log.exception("Variant update failed")
