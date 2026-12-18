@@ -1279,7 +1279,7 @@ def verify_admin_hash(pin, stored_hash):
 def show_products(chat):
     products = db.list_products(active_only=True)[:2]
 
-    rows = [[{"text": "📭 گزارش تنوع‌های ناموجود", "callback_data": "admin_out_stock:0"}]]
+    rows = []
 
     for product in products:
         category = product_category(product)
@@ -2635,7 +2635,7 @@ def show_admin_products(chat):
         send(chat, "محصولی ثبت نشده است.", admin_home())
         return
 
-    rows = []
+    rows = [[{"text": "📭 گزارش تنوع‌های ناموجود", "callback_data": "admin_out_stock:0"}]]
 
     for product in products:
         status = "فعال" if product.get("active") else "غیرفعال"
