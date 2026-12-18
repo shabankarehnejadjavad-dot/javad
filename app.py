@@ -87,6 +87,7 @@ def admin_home():
     if not has_button("📥 ثبت محصول با کپشن"):
         rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
     rows.append([{"text": "🏷 مدیریت تخفیف‌ها و جشنواره‌ها"}])
+    rows.append([{"text": "🏷 مدیریت تخفیف‌ها و جشنواره‌ها"}])
     rows.append([{"text": "🤖 تنظیمات هویت ربات"}])
     rows.append([{
         "text": (
