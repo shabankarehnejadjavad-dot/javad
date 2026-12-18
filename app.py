@@ -86,6 +86,7 @@ def admin_home():
 
     if not has_button("📥 ثبت محصول با کپشن"):
         rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
+    rows.append([{"text": "🏷 مدیریت تخفیف‌ها و جشنواره‌ها"}])
     rows.append([{"text": "🤖 تنظیمات هویت ربات"}])
     rows.append([{
         "text": (
@@ -2233,6 +2234,23 @@ def get_shipping_cost(method):
         return 0
 
     return int(normalized)
+
+
+def show_discount_dashboard(chat):
+    campaigns = discounts.list_campaigns()
+    rows = [[{"text": "➕ ساخت کمپین", "callback_data": "discount_campaign_new"}]]
+    for campaign in campaigns[:30]:
+        rows.append([{
+            "text": f"#{campaign['id']} | {campaign['name']} | {campaign['status']}",
+            "callback_data": f"discount_campaign_view:{campaign['id']}"
+        }])
+        if campaign["status"] in ("active", "paused"):
+            rows.append([{
+                "text": "⏸ توقف / ▶️ فعال‌سازی",
+                "callback_data": f"discount_campaign_toggle:{campaign['id']}"
+            }])
+    rows.append([{"text": "🔙 پنل مدیریت", "callback_data": "admin_home"}])
+    send(chat, "🏷 مدیریت تخفیف‌ها و جشنواره‌ها\n\nفهرست کمپین‌ها:", inline(rows))
 
 
 def show_shipping_settings(chat):
