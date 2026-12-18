@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import re
+from datetime import datetime, timedelta, timezone
 
 import config
 import db
@@ -250,6 +251,10 @@ def parse_jalali_campaign_date(value, end_exclusive=False):
     jy, jm, jd = map(int, match.groups())
     if not 1 <= jm <= 12 or not 1 <= jd <= (31 if jm <= 6 else 30):
         raise ValueError("روز یا ماه شمسی معتبر نیست.")
+    if jm == 12:
+        year_days = (jalali_to_gregorian(jy + 1, 1, 1) - jalali_to_gregorian(jy, 1, 1)).days
+        if jd > year_days - 336:
+            raise ValueError("روز واردشده در اسفند این سال معتبر نیست.")
     gregorian = jalali_to_gregorian(jy, jm, jd)
     if end_exclusive:
         gregorian += timedelta(days=1)
