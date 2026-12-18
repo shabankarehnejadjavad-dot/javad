@@ -2193,6 +2193,10 @@ def show_admin_variant(chat, variant_id):
         text,
         inline([
             [{
+                "text": "💳 ثبت / تغییر قیمت خرید",
+                "callback_data": f"discount_cost:{variant_id}"
+            }],
+            [{
                 "text": "✏️ تغییر نام",
                 "callback_data": f"variant_title:{variant_id}"
             }],
@@ -2296,6 +2300,20 @@ def process_admin_state(user, chat, text, state, payload):
     if not admin_required(user):
         clear_state(user)
         send(chat, "نشست مدیریت منقضی شده است.")
+        return True
+
+    if state == "admin_discount_cost_price":
+        value = parse_positive_int(text)
+        if value is None:
+            send(chat, "قیمت خرید باید عدد صحیح مثبت باشد.")
+            return True
+        try:
+            discounts.set_cost_price(int(payload.get("variant_id")), value)
+            clear_state(user)
+            db.admin_log(user, "variant_cost_price_update", "variant_id=" + str(payload.get("variant_id")))
+            send(chat, "قیمت خرید تنوع ثبت شد.", admin_home())
+        except Exception as exc:
+            send(chat, str(exc))
         return True
 
     if state == "admin_discount_cost_import":
@@ -4051,7 +4069,7 @@ def process_callback(callback):
         "discount_campaigns", "discount_campaign_new",
         "discount_campaign_toggle:", "discount_campaign_view:",
         "discount_rule_new:", "discount_code_new:",
-        "discount_cost_import", "discount_profit_floor"
+        "discount_cost:", "discount_cost_import", "discount_profit_floor"
     )
 
     if data.startswith(admin_prefixes):
@@ -4095,6 +4113,15 @@ def process_callback(callback):
         except Exception:
             log.exception("Bot profile photo removal failed")
             send(chat, "❌ حذف تصویر پروفایل ناموفق بود.", bot_identity_menu())
+        return
+
+    if data.startswith("discount_cost:"):
+        variant_id = safe_int(data.split(":", 1)[1])
+        if not db.get_variant(variant_id):
+            send(chat, "تنوع پیدا نشد.")
+            return
+        set_admin_state(user, "admin_discount_cost_price", {"variant_id": variant_id})
+        send(chat, "قیمت خرید این تنوع را به تومان وارد کنید (عدد مثبت):")
         return
 
     if data == "discount_cost_import":
