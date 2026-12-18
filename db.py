@@ -3003,6 +3003,65 @@ def get_out_of_stock_variants(page=0, page_size=8):
         }
 
 
+
+def get_missing_cost_variants(page=0, page_size=8):
+    """Return active variants whose effective acquisition cost is unknown."""
+    page = max(0, int(page or 0))
+    page_size = max(1, min(int(page_size or 8), 50))
+    missing = {}
+    with connect() as con:
+        rows = con.execute("""
+            SELECT p.id AS product_id, p.title AS product_title,
+                   v.id AS variant_id, v.title AS variant_title, v.cost_price
+            FROM products p JOIN variants v ON v.product_id = p.id
+            WHERE p.active = 1 AND v.active = 1
+            ORDER BY p.id DESC, v.id
+        """).fetchall()
+        for row in rows:
+            item = dict(row)
+            components = _bundle_components(con, item["variant_id"])
+            if not components:
+                if item.get("cost_price") is None:
+                    item["usage_note"] = ""
+                    missing[item["variant_id"]] = item
+                continue
+            for component in components:
+                source = con.execute("""
+                    SELECT cp.id AS product_id, cp.title AS product_title,
+                           cv.id AS variant_id, cv.title AS variant_title, cv.cost_price
+                    FROM variants cv JOIN products cp ON cp.id = cv.product_id
+                    WHERE cv.id = ?
+                """, (int(component["component_variant_id"]),)).fetchone()
+                if not source or source["cost_price"] is not None:
+                    continue
+                source_item = dict(source)
+                note = "جزء ست «{} / {}»".format(item["product_title"], item["variant_title"])
+                existing = missing.get(source_item["variant_id"])
+                if existing:
+                    notes = existing.get("usage_note") or ""
+                    if note not in notes:
+                        existing["usage_note"] = (notes + "؛ " + note).strip("؛ ")
+                else:
+                    source_item["usage_note"] = note
+                    missing[source_item["variant_id"]] = source_item
+        ordered = sorted(
+            missing.values(),
+            key=lambda x: (int(x["product_id"]), int(x["variant_id"])),
+            reverse=True,
+        )
+        total = len(ordered)
+        pages = (total + page_size - 1) // page_size
+        page = min(page, pages - 1) if pages else 0
+        start = page * page_size
+        return {
+            "items": ordered[start:start + page_size],
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "page_size": page_size,
+        }
+
+
 def get_campaign_studio_items(campaign_id):
     """Return profit-safe, item-level offers for one campaign and poster metadata."""
     campaign_id = int(campaign_id)
