@@ -168,11 +168,19 @@ def discount_quick_preview_text(payload):
     amount = f"{float(payload['discount_value']) / 100:g}٪" if payload.get("discount_type") == "percent" else money(payload["discount_value"])
     scopes = {"all": "همه محصولات", "cart": "کل سبد خرید", "shipping": "هزینه ارسال",
               "product": "محصول مشخص", "category": "دسته‌بندی"}
+    if payload.get("quick_all_products"):
+        target_summary = f"تمام محصولات فعال ({len(payload.get('target_ids', []))} محصول)"
+    elif payload.get("scope") in ("product", "category"):
+        target_summary = discount_target_summary(payload)
+        if len(target_summary) > 700:
+            target_summary = target_summary[:697] + "..."
+    else:
+        target_summary = "همه موارد در محدوده انتخاب‌شده"
     return (
         "پیش‌نمایش تخفیف\n\n"
         f"نام: {payload['title']}\nنوع: {kind}\nمقدار: {amount}\n"
         f"محدوده: {'همه محصولات' if payload.get('quick_all_products') else scopes.get(payload.get('scope'), payload.get('scope'))}\n"
-        f"موارد مشمول: {discount_target_summary(payload) if payload.get('scope') in ('product', 'category') else 'همه موارد در محدوده انتخاب‌شده'}\n\n"
+        f"موارد مشمول: {target_summary}\n\n"
         "تخفیف بدون کد، بدون محدودیت زمانی و با رعایت خودکار کف سود فعال می‌شود.\n"
         "ثبت شود؟"
     )
