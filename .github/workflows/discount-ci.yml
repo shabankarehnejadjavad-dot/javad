@@ -35,6 +35,3 @@ jobs:
         run: python -m py_compile app.py db.py discount_engine.py keyboards.py
       - name: Run discount tests
         run: python -m unittest discover -s tests -v
-      - name: Run isolated unit and integration tests
-        run: python -m unittest discover -s tests -v
-# Re-run CI after fixing the regression test loader.
