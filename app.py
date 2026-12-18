@@ -2898,8 +2898,8 @@ def process_admin_state(user, chat, text, state, payload):
 
     if state == "admin_discount_quick_title":
         title = text.strip()
-        if len(title) < 3:
-            send(chat, "نام تخفیف باید حداقل سه نویسه باشد. دوباره بفرست یا /cancel را بزن.")
+        if len(title) < 3 or len(title) > 120:
+            send(chat, "نام تخفیف باید بین ۳ تا ۱۲۰ نویسه باشد. دوباره بفرست یا /cancel را بزن.")
             return True
         payload["title"] = title
         db.set_state(user, "admin_discount_quick_type", payload)
