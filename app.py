@@ -390,7 +390,11 @@ def send_campaign_studio_preview(user, chat, payload):
         )
     except Exception as exc:
         log.exception("Campaign poster generation failed: campaign_id=%s", payload.get("campaign_id"))
-        send(chat, f"ساخت پوستر این محصول ناموفق بود: {str(exc)[:180]}")
+        error_rows = []
+        if index + 1 < len(items):
+            error_rows.append([{"text": "رفتن به محصول بعدی ➡️", "callback_data": "campaign_studio_next"}])
+        error_rows.append([{"text": "🏁 پایان و بازگشت", "callback_data": "campaign_studio_close"}])
+        send(chat, f"ساخت پوستر این محصول ناموفق بود: {str(exc)[:180]}", inline(error_rows))
         return
 
     rows = []
@@ -409,7 +413,8 @@ def send_campaign_studio_preview(user, chat, payload):
     if result.get("publishable") and item.get("code_publishable", True):
         rows.append([{"text": "📣 انتشار این طرح در کانال", "callback_data": "campaign_studio_publish"}])
     rows.append([{"text": "🏁 پایان و بازگشت", "callback_data": "campaign_studio_close"}])
-    caption = campaign_studio_caption(campaign, item, index, len(items), result.get("publishable"))
+    can_publish = bool(result.get("publishable") and item.get("code_publishable", True))
+    caption = campaign_studio_caption(campaign, item, index, len(items), can_publish)
     try:
         api.send_photo(chat, poster, caption=caption, keyboard=inline(rows))
     except Exception:
