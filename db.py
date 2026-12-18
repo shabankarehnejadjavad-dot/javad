@@ -1721,7 +1721,8 @@ def create_order(user_id, order_info):
             }
         )
 
-        for item in items:
+        allocated_cart_discount = 0
+        for item_index, item in enumerate(items):
 
             quantity = int(
                 item["quantity"]
@@ -1736,16 +1737,21 @@ def create_order(user_id, order_info):
             )
 
             original_line_total = unit_price * quantity
-            item_discount = int(discount_result["items"][[
-                int(x["variant_id"]) for x in items
-            ].index(variant_id)]["discount"])
-            # Allocate cart-level discount proportionally; the final row absorbs rounding.
+            item_discount = int(discount_result["items"][item_index]["discount"])
             eligible_after_item = max(0, original_line_total - item_discount)
             cart_discount_total = int(discount_result["cart_discount"])
-            cart_discount_allocated = (
-                cart_discount_total * eligible_after_item
-                // max(1, int(discount_result["base_subtotal"]) - int(discount_result["item_discount"]))
-            )
+            denominator = max(1, int(discount_result["base_subtotal"]) - int(discount_result["item_discount"]))
+            if item_index == len(items) - 1:
+                cart_discount_allocated = min(
+                    eligible_after_item,
+                    cart_discount_total - allocated_cart_discount
+                )
+            else:
+                cart_discount_allocated = min(
+                    eligible_after_item,
+                    cart_discount_total * eligible_after_item // denominator
+                )
+            allocated_cart_discount += cart_discount_allocated
             line_total = max(0, eligible_after_item - cart_discount_allocated)
 
             if not _change_variant_stock(con, variant_id, -quantity):
