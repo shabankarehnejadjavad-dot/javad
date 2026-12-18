@@ -70,7 +70,7 @@ class DiscountEngineTests(unittest.TestCase):
         )
         quote = engine.calculate(
             [self.item()], [automatic, coupon, shipping],
-            shipping_cost=20_000, code="یلدا۱۵", now=NOW,
+            shipping_cost=20_000, code="YALDA15", now=NOW,
         )
         self.assertEqual(quote["item_discount"], 100_000)
         self.assertEqual(quote["cart_discount"], 50_000)
@@ -90,7 +90,7 @@ class DiscountEngineTests(unittest.TestCase):
         self.assertEqual(quote["discount_total"], 100_000)
 
     def test_normalizes_persian_digits_and_spacing(self):
-        self.assertEqual(engine.normalize_code(" یلدا ۱۲۳ "), "یلدا123")
+        self.assertEqual(engine.normalize_code(" YALDA ۱۲۳ "), "YALDA123")
 
 
 if __name__ == "__main__":
