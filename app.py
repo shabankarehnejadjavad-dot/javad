@@ -4602,7 +4602,7 @@ def process_message(message):
             )
             clear_state(user)
             db.admin_log(user, "campaign_raffle_create", f"raffle_id={raffle_id}")
-            send(chat, f"قرعه‌کشی #{raffle_id} ساخته شد. فعلاً در وضعیت ثبت شرکت‌کننده قرار دارد؛ برای نمایش عمومی، لینک یا دکمه ورود باید منتشر شود.",
+            send(chat, f"قرعه‌کشی #{raffle_id} ساخته شد. از شروع امروز تا پایان مهلت، مشتریانی که سفارششان از طریق ربات ثبت و پرداختشان تأیید شود، به‌صورت خودکار وارد قرعه‌کشی می‌شوند. هر مشتری یک شانس دارد.",
                  inline([[{"text": "🎁 مدیریت قرعه‌کشی‌ها", "callback_data": "campaign_hub_raffles"}]]))
         except Exception as exc:
             send(chat, f"ثبت قرعه‌کشی انجام نشد: {str(exc)[:180]}")
