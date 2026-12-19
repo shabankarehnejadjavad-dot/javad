@@ -430,6 +430,7 @@ def show_discount_campaigns(chat):
             rows.append([{"text":f"{label} #{item['id']}","callback_data":f"discount_campaign_toggle:{item['id']}"}])
         else:
             rows.append([{"text":f"♻️ بازگردانی #{item['id']}","callback_data":f"discount_campaign_restore:{item['id']}"}])
+        rows.append([{"text":f"🗑 حذف دائمی #{item['id']}","callback_data":f"discount_campaign_delete:{item['id']}","style":"danger"}])
     rows.append([{"text":"📘 راهنمای مدیریت تخفیف‌ها","callback_data":"discount_management_guide:0"}])
     rows.append([{"text":"🔙 بازگشت به تخفیف‌ها","callback_data":"discount_admin"}])
     send(chat,"\n".join(lines),inline(rows))
@@ -5813,6 +5814,76 @@ def process_callback(callback):
         clear_state(user)
         send(chat,"عملیات حذف لغو شد.")
         show_discount_admin(chat)
+        return
+
+    if data.startswith("discount_campaign_delete:"):
+        if not admin_required(user):
+            send(chat,"دسترسی مدیریت معتبر نیست.")
+            return
+        campaign_id = safe_int(data.split(":",1)[1])
+        current = next((x for x in db.list_discount_campaigns() if int(x["id"]) == campaign_id), None)
+        if not current:
+            send(chat,"کمپین پیدا نشد یا قبلاً حذف شده است.")
+            return
+        set_admin_state(user,"admin_discount_campaign_delete_confirm",{"campaign_id":campaign_id})
+        send(
+            chat,
+            f"⚠️ حذف دائمی کمپین «{current['title']}»\n\n"
+            "این عملیات برگشت‌ناپذیر است و قوانین تخفیف، کدها، صف محتوای کمپین، "
+            "قرعه‌کشی‌ها و پست‌های زمان‌بندی‌شده وابسته را پاک می‌کند.\n"
+            "محصولات، سفارش‌ها و ریزسوابق مالی سفارش‌ها حفظ می‌شوند. "
+            "پست‌های قبلاً منتشرشده در کانال نیز باقی می‌مانند.\n\n"
+            "برای حذف همیشگی، تأیید نهایی را بزن.",
+            inline([[{"text":"🗑 بله، برای همیشه حذف کن","callback_data":f"discount_campaign_delete_confirm:{campaign_id}","style":"danger"}],
+                    [{"text":"↩️ انصراف","callback_data":"discount_campaign_delete_cancel"}]])
+        )
+        return
+
+    if data.startswith("discount_campaign_delete_confirm:"):
+        if not admin_required(user):
+            send(chat,"دسترسی مدیریت معتبر نیست.")
+            return
+        campaign_id = safe_int(data.split(":",1)[1])
+        state, payload = state_payload(user)
+        if state != "admin_discount_campaign_delete_confirm" or safe_int(payload.get("campaign_id")) != campaign_id:
+            send(chat,"تأیید حذف منقضی شده است. کمپین حذف نشد.")
+            return
+        try:
+            result = db.delete_discount_campaign(campaign_id)
+        except Exception as exc:
+            clear_state(user)
+            send(chat,f"حذف دائمی انجام نشد؛ هیچ تغییری ثبت نشد: {exc}")
+            return
+        if not result:
+            clear_state(user)
+            send(chat,"کمپین پیدا نشد یا قبلاً حذف شده است.")
+            return
+        try:
+            db.admin_log(
+                user,"discount_campaign_permanent_delete",
+                f"campaign_id={campaign_id};title={result['title']};"
+                f"rules={result['rules']};codes={result['codes']};"
+                f"studio_items={result['studio_items']};raffles={result['raffles']};"
+                f"scheduled_posts={result['scheduled_posts']}"
+            )
+        except Exception:
+            log.exception("Could not write permanent campaign deletion audit log")
+        clear_state(user)
+        send(
+            chat,
+            f"🗑 کمپین «{result['title']}» برای همیشه حذف شد.\n"
+            "محصولات، سفارش‌ها و سوابق مالی سفارش‌ها دست‌نخورده ماندند."
+        )
+        show_discount_campaigns(chat)
+        return
+
+    if data == "discount_campaign_delete_cancel":
+        if not admin_required(user):
+            send(chat,"دسترسی مدیریت معتبر نیست.")
+            return
+        clear_state(user)
+        send(chat,"حذف دائمی لغو شد؛ هیچ اطلاعاتی تغییر نکرد.")
+        show_discount_campaigns(chat)
         return
 
     if data.startswith("discount_campaign_restore:"):

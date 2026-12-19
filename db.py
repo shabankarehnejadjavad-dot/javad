@@ -2838,6 +2838,100 @@ def list_discount_campaigns():
             LEFT JOIN discount_codes dc ON dc.campaign_id=c.id GROUP BY c.id ORDER BY c.id DESC""").fetchall()]
 
 
+
+def delete_discount_campaign(campaign_id):
+    """Permanently remove a campaign and its operational data.
+
+    Order rows and order_discounts snapshots are intentionally preserved so
+    completed orders and their financial history remain intact.
+    """
+    campaign_id = int(campaign_id)
+    with connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        campaign = con.execute(
+            "SELECT id, title FROM discount_campaigns WHERE id=?",
+            (campaign_id,)
+        ).fetchone()
+        if not campaign:
+            return False
+
+        code_rows = con.execute(
+            "SELECT code, normalized_code FROM discount_codes WHERE campaign_id=?",
+            (campaign_id,)
+        ).fetchall()
+        codes = set()
+        for row in code_rows:
+            if row["code"]:
+                codes.add(str(row["code"]))
+            if row["normalized_code"]:
+                codes.add(str(row["normalized_code"]))
+        if codes:
+            marks = ",".join("?" for _ in codes)
+            con.execute(
+                f"DELETE FROM cart_discount_codes WHERE code IN ({marks})",
+                tuple(codes)
+            )
+
+        rules_count = int(con.execute(
+            "SELECT COUNT(*) FROM discount_rules WHERE campaign_id=?",
+            (campaign_id,)
+        ).fetchone()[0])
+        codes_count = len(code_rows)
+        studio_count = int(con.execute(
+            "SELECT COUNT(*) FROM campaign_studio_queue WHERE campaign_id=?",
+            (campaign_id,)
+        ).fetchone()[0])
+
+        # Remove operational redemption links before deleting their referenced
+        # coupon records. Historical order_discounts snapshots are retained.
+        con.execute("DELETE FROM discount_redemptions WHERE campaign_id=?", (campaign_id,))
+        redemption_count = con.execute(
+            "DELETE FROM campaign_redemptions WHERE campaign_id=?", (campaign_id,)
+        ).rowcount
+
+        raffle_count = 0
+        table_names = {
+            row["name"] for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "campaign_raffles" in table_names:
+            raffle_ids = [
+                int(row["id"]) for row in con.execute(
+                    "SELECT id FROM campaign_raffles WHERE campaign_id=?",
+                    (campaign_id,)
+                ).fetchall()
+            ]
+            if raffle_ids and "campaign_raffle_entries" in table_names:
+                marks = ",".join("?" for _ in raffle_ids)
+                con.execute(
+                    f"DELETE FROM campaign_raffle_entries WHERE raffle_id IN ({marks})",
+                    tuple(raffle_ids)
+                )
+            raffle_count = con.execute(
+                "DELETE FROM campaign_raffles WHERE campaign_id=?",
+                (campaign_id,)
+            ).rowcount
+
+        scheduled_count = 0
+        if "campaign_scheduled_posts" in table_names:
+            scheduled_count = con.execute(
+                "DELETE FROM campaign_scheduled_posts WHERE campaign_id=?",
+                (campaign_id,)
+            ).rowcount
+
+        con.execute("DELETE FROM discount_campaigns WHERE id=?", (campaign_id,))
+        return {
+            "id": campaign_id,
+            "title": str(campaign["title"] or ""),
+            "rules": rules_count,
+            "codes": codes_count,
+            "studio_items": studio_count,
+            "redemptions": int(redemption_count),
+            "raffles": int(raffle_count),
+            "scheduled_posts": int(scheduled_count),
+        }
+
 def set_variant_cost_price(variant_id,cost_price,admin_id=None):
     if cost_price is not None and int(cost_price)<0: raise ValueError("قیمت خرید نمی‌تواند منفی باشد.")
     with connect() as con:
@@ -2889,14 +2983,28 @@ def expire_unpaid_discount_orders(hours=24):
 def discount_report():
     with connect() as con:
         rows = con.execute("""
+            WITH usage AS (
+                SELECT od.campaign_id,
+                       COUNT(DISTINCT CASE WHEN o.payment_status='approved' THEN od.order_id END) AS orders_count,
+                       COALESCE(SUM(CASE WHEN o.payment_status='approved' THEN od.amount ELSE 0 END),0) AS discount_amount
+                FROM order_discounts od
+                LEFT JOIN orders o ON o.id=od.order_id
+                WHERE od.campaign_id IS NOT NULL
+                GROUP BY od.campaign_id
+            )
             SELECT c.id AS campaign_id,c.title,
-                   COUNT(DISTINCT CASE WHEN o.payment_status='approved' THEN od.order_id END) AS orders_count,
-                   COALESCE(SUM(CASE WHEN o.payment_status='approved' THEN od.amount ELSE 0 END),0) AS discount_amount
+                   COALESCE(u.orders_count,0) AS orders_count,
+                   COALESCE(u.discount_amount,0) AS discount_amount
             FROM discount_campaigns c
-            LEFT JOIN order_discounts od ON od.campaign_id=c.id
-            LEFT JOIN orders o ON o.id=od.order_id
-            GROUP BY c.id,c.title
-            ORDER BY discount_amount DESC,c.id DESC
+            LEFT JOIN usage u ON u.campaign_id=c.id
+            UNION ALL
+            SELECT u.campaign_id,
+                   'کمپین حذف‌شده #' || u.campaign_id AS title,
+                   u.orders_count,u.discount_amount
+            FROM usage u
+            LEFT JOIN discount_campaigns c ON c.id=u.campaign_id
+            WHERE c.id IS NULL
+            ORDER BY discount_amount DESC,campaign_id DESC
         """).fetchall()
         return [dict(row) for row in rows]
 
