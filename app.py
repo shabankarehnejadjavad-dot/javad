@@ -428,7 +428,6 @@ def show_discount_admin(chat):
             [{"text": "🛡 تنظیمات کف سود", "callback_data": "discount_profit_settings"}],
             [{"text": "📊 گزارش عملکرد", "callback_data": "discount_report"}],
             [{"text": "🎨 استودیو محتوای کمپین", "callback_data": "campaign_studio_home"}],
-            [{"text": "🎯 مرکز مدیریت جشنواره‌ها", "callback_data": "campaign_hub_home"}],
             [{"text": "🔙 بازگشت", "callback_data": "admin_home"}]
         ])
     )
