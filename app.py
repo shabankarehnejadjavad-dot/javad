@@ -5850,8 +5850,15 @@ def process_callback(callback):
             return
         try:
             result = db.delete_discount_campaign(campaign_id)
-            if not result:
-                raise ValueError("کمپین پیدا نشد یا قبلاً حذف شده است.")
+        except Exception as exc:
+            clear_state(user)
+            send(chat,f"حذف دائمی انجام نشد؛ هیچ تغییری ثبت نشد: {exc}")
+            return
+        if not result:
+            clear_state(user)
+            send(chat,"کمپین پیدا نشد یا قبلاً حذف شده است.")
+            return
+        try:
             db.admin_log(
                 user,"discount_campaign_permanent_delete",
                 f"campaign_id={campaign_id};title={result['title']};"
@@ -5859,16 +5866,15 @@ def process_callback(callback):
                 f"studio_items={result['studio_items']};raffles={result['raffles']};"
                 f"scheduled_posts={result['scheduled_posts']}"
             )
-            clear_state(user)
-            send(
-                chat,
-                f"🗑 کمپین «{result['title']}» برای همیشه حذف شد.\n"
-                "محصولات، سفارش‌ها و سوابق مالی سفارش‌ها دست‌نخورده ماندند."
-            )
-            show_discount_campaigns(chat)
-        except Exception as exc:
-            clear_state(user)
-            send(chat,f"حذف دائمی انجام نشد و تراکنش برگشت خورد: {exc}")
+        except Exception:
+            log.exception("Could not write permanent campaign deletion audit log")
+        clear_state(user)
+        send(
+            chat,
+            f"🗑 کمپین «{result['title']}» برای همیشه حذف شد.\n"
+            "محصولات، سفارش‌ها و سوابق مالی سفارش‌ها دست‌نخورده ماندند."
+        )
+        show_discount_campaigns(chat)
         return
 
     if data == "discount_campaign_delete_cancel":

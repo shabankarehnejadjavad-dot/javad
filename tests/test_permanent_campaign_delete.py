@@ -91,6 +91,11 @@ class PermanentCampaignDeleteTests(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 1)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM order_discounts").fetchone()[0], 1)
+        historical = db.discount_report()
+        self.assertEqual(historical[0]["campaign_id"], 7)
+        self.assertEqual(historical[0]["title"], "کمپین حذف‌شده #7")
+        self.assertEqual(historical[0]["orders_count"], 1)
+        self.assertEqual(historical[0]["discount_amount"], 150000)
 
     def test_missing_campaign_returns_false(self):
         self.assertFalse(db.delete_discount_campaign(999))
