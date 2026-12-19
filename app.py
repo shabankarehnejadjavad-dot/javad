@@ -15,7 +15,6 @@ from bale_api import BaleAPI
 from keyboards import (
     main_menu, inline, variants, quantities, cart_menu,
     shipping_menu, admin_order_menu, product_list,
-    admin_home as base_admin_home,
     admin_product_menu, admin_variant_menu, admin_confirm
 )
 
@@ -6459,24 +6458,6 @@ def process_callback(callback):
         except Exception:
             log.exception("Bot profile photo removal failed")
             send(chat, "❌ حذف تصویر پروفایل ناموفق بود.", bot_identity_menu())
-        return
-
-    if data.startswith("admin_section:"):
-        if not admin_required(user):
-            send(chat, "دسترسی مدیریت معتبر نیست.")
-            return
-        section = data.split(":", 1)[1]
-        section_views = {
-            "products": show_admin_products_menu,
-            "sales": show_admin_sales_menu,
-            "marketing": show_admin_marketing_menu,
-            "settings": show_admin_settings_menu,
-        }
-        view = section_views.get(section)
-        if view:
-            view(chat)
-        else:
-            send(chat, "بخش موردنظر پیدا نشد.", admin_home())
         return
 
     if data.startswith("admin_action:"):
