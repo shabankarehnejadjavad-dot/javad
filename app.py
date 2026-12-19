@@ -140,19 +140,23 @@ def show_admin_channel_info(chat):
         chat_type = info.get("type") or "-"
         invite_link = info.get("invite_link") or "در پاسخ API موجود نیست"
         count = api.get_chat_members_count(config.CHANNEL_ID)
-        me = api.get_me() or {}
-        bot_member = api.get_chat_member(config.CHANNEL_ID, me.get("id")) or {}
-        rights = [
-            ("ارسال پست", "can_post_messages"),
-            ("ویرایش پیام‌ها", "can_edit_messages"),
-            ("حذف پیام‌ها", "can_delete_messages"),
-            ("تغییر مشخصات", "can_change_info"),
-            ("دعوت اعضا", "can_invite_users"),
-        ]
-        rights_text = "\\n".join(
-            f"{'✅' if bot_member.get(key) else '❌'} {label}"
-            for label, key in rights
-        )
+        try:
+            me = api.get_me() or {}
+            bot_member = api.get_chat_member(config.CHANNEL_ID, me.get("id")) or {}
+            rights = [
+                ("ارسال پست", "can_post_messages"),
+                ("ویرایش پیام‌ها", "can_edit_messages"),
+                ("حذف پیام‌ها", "can_delete_messages"),
+                ("تغییر مشخصات", "can_change_info"),
+                ("دعوت اعضا", "can_invite_users"),
+            ]
+            rights_text = "\\n".join(
+                f"{'✅' if bot_member.get(key) else '❌'} {label}"
+                for label, key in rights
+            )
+        except Exception:
+            log.exception("Could not inspect channel bot permissions")
+            rights_text = "دسترسی‌ها از API قابل دریافت نبودند."
         pinned = info.get("pinned_message") or {}
         pinned_id = pinned.get("message_id") or pinned.get("id") or "ندارد"
         send(chat,
