@@ -585,15 +585,21 @@ def show_campaign_studio_campaigns(chat, page=0):
         "active": "فعال", "paused": "متوقف", "ended": "پایان‌یافته",
         "archived": "بایگانی"
     }
-    start = page * page_size
-    selected = campaigns[start:start + page_size]
-    lines = ["🎨 استودیو محتوای کمپین", "", "کمپین را انتخاب کن تا اطلاعات محصول آماده شود؛ تصویر را خودت می‌سازی و می‌فرستی."]
+    selected = campaigns[page * page_size:(page + 1) * page_size]
+    lines = [
+        "🎨 ساخت محتوای جشنواره",
+        "",
+        "۱) کمپین را انتخاب کن",
+        "۲) محصول را انتخاب کن",
+        "۳) تصویر را بفرست",
+        "۴) پیش‌نمایش و انتشار",
+    ]
     rows = []
     for item in selected:
         title = str(item.get("title") or "کمپین")[:32]
-        status = labels.get(item.get("status"), item.get("status"))
+        status = labels.get(item.get("status"), item.get("status") or "نامشخص")
         rows.append([{
-            "text": f"🎯 {title} | {status} · #{item['id']}",
+            "text": f"🎯 {title} | {status}",
             "callback_data": f"campaign_studio_select:{int(item['id'])}"
         }])
     nav = []
@@ -607,11 +613,65 @@ def show_campaign_studio_campaigns(chat, page=0):
     rows.append([{"text": f"🗂 صف انتشار ({ready_count} آماده)", "callback_data": "campaign_studio_queue"}])
     rows.append([{"text": "🔙 بازگشت به تخفیف‌ها", "callback_data": "discount_admin"}])
     if not campaigns:
-        lines.append("هنوز کمپینی ثبت نشده است.")
+        lines.append("\nهنوز کمپینی ثبت نشده است.")
     else:
-        lines.append(f"\nصفحه {page+1} از {total_pages}")
+        lines.append(f"\nصفحه {page + 1} از {total_pages}")
     send(chat, "\n".join(lines), inline(rows))
 
+
+def show_campaign_studio_items(chat, campaign_id, page=0):
+    result = db.get_campaign_studio_items(campaign_id)
+    if not result:
+        send(chat, "کمپین پیدا نشد.", inline([[{"text": "🔙 فهرست کمپین‌ها", "callback_data": "campaign_studio_home"}]]))
+        return
+    items = result.get("items") or []
+    if not items:
+        note = campaign_studio.format_empty_campaign_diagnostics(result)
+        send(chat, note, inline([[{"text": "🔙 فهرست کمپین‌ها", "callback_data": "campaign_studio_home"}]]))
+        return
+
+    page_size = 8
+    page = max(0, int(page))
+    total_pages = max(1, (len(items) + page_size - 1) // page_size)
+    page = min(page, total_pages - 1)
+    selected = items[page * page_size:(page + 1) * page_size]
+    campaign = result.get("campaign") or {}
+    ready = published = missing = 0
+    rows = []
+    for offset, item in enumerate(selected, start=page * page_size):
+        asset = db.get_campaign_studio_asset(campaign_id, item["variant_id"])
+        status = campaign_studio.asset_status_label(asset)
+        if status == "آماده انتشار":
+            ready += 1
+        elif status == "منتشرشده":
+            published += 1
+        else:
+            missing += 1
+        rows.append([{
+            "text": f"{str(item['product_title'])[:19]} | {str(item['variant_title'])[:12]} · {status}",
+            "callback_data": f"campaign_studio_item:{int(campaign_id)}:{offset}"
+        }])
+
+    lines = [
+        f"🎯 {campaign.get('title') or 'جشنواره'}",
+        "",
+        f"محصولات: {len(items)}",
+        f"🟡 آماده: {ready} در این صفحه",
+        f"✅ منتشرشده: {published} در این صفحه",
+        f"⚪ بدون تصویر: {missing} در این صفحه",
+        "",
+        "برای ساخت یا اصلاح تصویر، محصول را انتخاب کن."
+    ]
+    nav = []
+    if page > 0:
+        nav.append({"text": "⬅️ قبلی", "callback_data": f"campaign_studio_items:{campaign_id}:{page-1}"})
+    if page + 1 < total_pages:
+        nav.append({"text": "بعدی ➡️", "callback_data": f"campaign_studio_items:{campaign_id}:{page+1}"})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "🗂 صف انتشار", "callback_data": "campaign_studio_queue"}])
+    rows.append([{"text": "🔙 فهرست کمپین‌ها", "callback_data": "campaign_studio_home"}])
+    send(chat, "\n".join(lines), inline(rows))
 
 def send_campaign_studio_preview(user, chat, payload):
     result = db.get_campaign_studio_items(payload.get("campaign_id"))
@@ -620,32 +680,36 @@ def send_campaign_studio_preview(user, chat, payload):
         send(chat, "کمپین پیدا نشد.", admin_home())
         return
     campaign = result["campaign"]
-    items = result["items"]
+    items = result.get("items") or []
     if not items:
         clear_state(user)
         note = campaign_studio.format_empty_campaign_diagnostics(result)
-        send(chat, note, inline([[{"text": "🔙 بازگشت", "callback_data": "campaign_studio_home"}]]))
+        send(chat, note, inline([[{"text": "🔙 فهرست کمپین‌ها", "callback_data": "campaign_studio_home"}]]))
         return
 
     index = max(0, min(int(payload.get("index", 0)), len(items) - 1))
     payload["index"] = index
-    db.set_state(user, "admin_campaign_studio", payload)
     item = items[index]
     saved_asset = db.get_campaign_studio_asset(payload.get("campaign_id"), item["variant_id"])
-    if saved_asset and saved_asset.get("status") == "ready" and not payload.get("custom_image_file_id"):
+    status = campaign_studio.asset_status_label(saved_asset)
+    if saved_asset and status == "آماده انتشار" and not payload.get("custom_image_file_id"):
         payload["custom_image_file_id"] = saved_asset.get("image_file_id") or ""
-    elif saved_asset and saved_asset.get("status") == "published":
+    elif status == "منتشرشده":
         payload["custom_image_file_id"] = ""
     db.set_state(user, "admin_campaign_studio", payload)
-    can_publish = bool(result.get("publishable") and item.get("code_publishable", True))
+
+    can_publish = bool(result.get("publishable") and item.get("code_publishable", True) and status != "منتشرشده")
     lines = [
         f"🎯 {campaign.get('title') or 'جشنواره'}",
-        f"محصول: {item['product_title']}",
+        "",
+        f"📦 محصول: {item['product_title']}",
         f"تنوع: {item['variant_title']}",
         f"قیمت اصلی: {money(item['old_price'])}",
         f"قیمت جشنواره: {money(item['new_price'])}",
         f"میزان تخفیف: {money(item['discount_amount'])}",
         f"درصد تخفیف: {int(item.get('discount_percent') or 0)}٪",
+        "",
+        f"وضعیت محتوا: {status}",
     ]
     if item.get("cost_unknown"):
         lines.append("⚠️ قیمت خرید ثبت نشده؛ سود قابل تضمین نیست.")
@@ -653,42 +717,35 @@ def send_campaign_studio_preview(user, chat, payload):
         lines.append(f"کد تخفیف: {item['code']}")
     if item.get("conditions"):
         lines.append("شرایط: " + " | ".join(item["conditions"]))
-    lines.extend([
-        "",
-        "متن پیشنهادی برای هوش مصنوعی:",
-        f"یک تصویر تبلیغاتی حرفه‌ای و باکیفیت برای محصول «{item['product_title']}» بساز. خود محصول باید دقیقاً مطابق تصویر مرجع باشد؛ شکل، رنگ، لوگو و جزئیات آن را تغییر نده. ترکیب‌بندی شیک و تجاری، نورپردازی مناسب و پس‌زمینه متناسب با جشنواره داشته باشد. هیچ نوشته، عدد، قیمت یا لوگوی ساختگی داخل تصویر قرار نده؛ فضای خالی مناسبی برای درج متن تبلیغاتی باقی بگذار.",
-        "",
-        f"محصول {index + 1} از {len(items)}",
-    ])
-    if not can_publish:
-        lines.append("⚠️ کمپین یا کد تخفیف اکنون شرایط انتشار ندارد.")
+    if status == "منتشرشده":
+        lines.extend(["", "این محصول قبلاً منتشر شده و تصویر آن قابل جایگزینی نیست."])
+    elif not payload.get("custom_image_file_id"):
+        lines.extend(["", "برای تکمیل این محصول، تصویر نهایی را با دکمه زیر ارسال کن."])
+    if not can_publish and status != "منتشرشده":
+        lines.extend(["", "⚠️ کمپین یا کد تخفیف اکنون شرایط انتشار ندارد."])
+    lines.extend(["", f"محصول {index + 1} از {len(items)}"])
+
     rows = []
-    nav = []
-    if index > 0:
-        nav.append({"text": "⬅️ قبلی", "callback_data": "campaign_studio_prev"})
-    if index + 1 < len(items):
-        nav.append({"text": "بعدی ➡️", "callback_data": "campaign_studio_next"})
-    if nav:
-        rows.append(nav)
-    rows.append([{"text": "📷 ارسال تصویر ساخته‌شده", "callback_data": "campaign_studio_image"}])
+    if status != "منتشرشده":
+        image_label = "🔄 تعویض تصویر" if status == "آماده انتشار" else "📷 ارسال تصویر"
+        rows.append([{"text": image_label, "callback_data": "campaign_studio_image"}])
+    rows.append([{"text": "📋 فهرست محصولات کمپین", "callback_data": f"campaign_studio_items:{payload['campaign_id']}:{index // 8}"}])
     rows.append([{"text": "🗂 صف انتشار", "callback_data": "campaign_studio_queue"}])
-    rows.append([{"text": "🏁 پایان", "callback_data": "campaign_studio_close"}])
-    send(chat, "\n".join(lines)[:3800], inline(rows))
+    send(chat, "\n".join(lines)[:3500], inline(rows))
 
     image_id = str(payload.get("custom_image_file_id") or "").strip()
-    if image_id:
+    if image_id and status == "آماده انتشار":
         preview_caption = campaign_studio_caption(campaign, item, index, len(items), can_publish)
         preview_rows = []
         if can_publish:
             preview_rows.append([{"text": "📣 انتشار در کانال", "callback_data": "campaign_studio_publish"}])
         preview_rows.append([{"text": "🔄 تعویض تصویر", "callback_data": "campaign_studio_image"}])
-        preview_rows.append([{"text": "🏁 پایان", "callback_data": "campaign_studio_close"}])
+        preview_rows.append([{"text": "📋 فهرست محصولات", "callback_data": f"campaign_studio_items:{payload['campaign_id']}:{index // 8}"}])
         try:
             api.send_photo(chat, image_id, caption=preview_caption, keyboard=inline(preview_rows))
         except Exception:
             log.exception("Campaign image preview failed")
-            send(chat, "نمایش تصویر ناموفق بود؛ دوباره تصویر را ارسال کن.")
-
+            send(chat, "نمایش تصویر ناموفق بود؛ تصویر را دوباره ارسال کن.")
 
 def campaign_studio_caption(campaign, item, index, total, publishable):
     lines = [
@@ -5145,7 +5202,33 @@ def process_callback(callback):
         if not campaign_id:
             send(chat, "شناسه کمپین معتبر نیست.")
             return
-        payload = {"campaign_id": campaign_id, "index": 0, "custom_image_file_id": ""}
+        show_campaign_studio_items(chat, campaign_id)
+        return
+
+    if data.startswith("campaign_studio_items:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        parts = data.split(":")
+        campaign_id = safe_int(parts[1]) if len(parts) > 1 else 0
+        page = safe_int(parts[2], 0) if len(parts) > 2 else 0
+        if not campaign_id:
+            send(chat, "شناسه کمپین معتبر نیست.")
+            return
+        show_campaign_studio_items(chat, campaign_id, page)
+        return
+
+    if data.startswith("campaign_studio_item:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        parts = data.split(":")
+        campaign_id = safe_int(parts[1]) if len(parts) > 1 else 0
+        index = safe_int(parts[2], -1) if len(parts) > 2 else -1
+        if not campaign_id or index < 0:
+            send(chat, "محصول انتخاب‌شده معتبر نیست.")
+            return
+        payload = {"campaign_id": campaign_id, "index": index, "custom_image_file_id": ""}
         db.set_state(user, "admin_campaign_studio", payload)
         send_campaign_studio_preview(user, chat, payload)
         return
@@ -5199,16 +5282,10 @@ def process_callback(callback):
             return
         db.set_state(user, "admin_campaign_studio", payload)
         if publish_campaign_studio_item(user, chat, payload):
-            latest = db.get_campaign_studio_items(payload.get("campaign_id")) or {}
-            next_index = int(payload.get("index", 0)) + 1
-            if next_index < len(latest.get("items") or []):
-                payload["index"] = next_index
-                payload["custom_image_file_id"] = ""
-                db.set_state(user, "admin_campaign_studio", payload)
-                send_campaign_studio_preview(user, chat, payload)
-            else:
-                clear_state(user)
-                send(chat, "🏁 همه محصولات این کمپین منتشر شدند.", inline([[{"text": "بازگشت به استودیو", "callback_data": "campaign_studio_home"}]]))
+            campaign_id = safe_int(payload.get("campaign_id"))
+            page = max(0, int(payload.get("index", 0)) // 8)
+            clear_state(user)
+            show_campaign_studio_items(chat, campaign_id, page)
         return
 
     if data == "campaign_studio_publish_cancel":
