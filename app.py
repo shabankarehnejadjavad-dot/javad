@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import config
 import db
 import campaign_studio
+import campaign_hub
 
 from bale_api import BaleAPI
 from keyboards import (
@@ -406,7 +407,8 @@ def show_discount_admin(chat):
             [{"text": "⚙️ ساخت تخفیف پیشرفته", "callback_data": "discount_campaign_create"}],
             [{"text": "🛡 تنظیمات کف سود", "callback_data": "discount_profit_settings"}],
             [{"text": "📊 گزارش عملکرد", "callback_data": "discount_report"}],
-            [{"text": "🎨 استودیو محتوای کمپین", "callback_data": "campaign_studio_home"}],
+            [{"text": "🎨 استودیو محتوای کمپین", "callback_data": "campaign_studio_home"},
+            [{"text": "🎯 مرکز مدیریت جشنواره‌ها", "callback_data": "campaign_hub_home"}]],
             [{"text": "🔙 بازگشت", "callback_data": "admin_home"}]
         ])
     )
@@ -4337,12 +4339,133 @@ def process_admin_state(user, chat, text, state, payload):
 # پیام‌های متنی
 # ==================================================
 
+
+
+def show_campaign_hub(chat):
+    events = campaign_hub.list_calendar_events()
+    raffles = campaign_hub.list_raffles(limit=8)
+    scheduled = campaign_hub.list_scheduled_posts(limit=100)
+    ready = sum(1 for x in scheduled if x.get("status") == "scheduled")
+    lines = ["🎯 مرکز مدیریت جشنواره‌ها", "",
+             f"کمپین‌های ثبت‌شده: {len(events)}",
+             f"پست‌های زمان‌بندی‌شده: {ready}",
+             f"قرعه‌کشی‌ها: {len(raffles)}", "",
+             "📅 رویدادهای کمپین:"]
+    for event in events[:8]:
+        lines.append(f"#{event['id']} | {event['title']} | {event['status']} | {event.get('starts_at') or 'بدون تاریخ شروع'}")
+    if not events:
+        lines.append("هنوز کمپینی ثبت نشده است.")
+    rows = [
+        [{"text": "📅 تقویم کمپین‌ها", "callback_data": "campaign_hub_calendar"}],
+        [{"text": "🎁 مدیریت قرعه‌کشی‌ها", "callback_data": "campaign_hub_raffles"}],
+        [{"text": "➕ ساخت قرعه‌کشی", "callback_data": "campaign_hub_raffle_new"}],
+        [{"text": "🗓 پست‌های زمان‌بندی‌شده", "callback_data": "campaign_hub_scheduled"}],
+        [{"text": "🔙 بازگشت به تخفیف‌ها", "callback_data": "discount_admin"}]
+    ]
+    send(chat, "\n".join(lines), inline(rows))
+
+
+def show_campaign_hub_calendar(chat):
+    events = campaign_hub.list_calendar_events()
+    lines = ["📅 تقویم کمپین‌ها", ""]
+    for event in events[:30]:
+        lines.append(
+            f"#{event['id']} | {event['title']}\n"
+            f"وضعیت: {event['status']}\n"
+            f"شروع: {event.get('starts_at') or 'ثبت نشده'}\n"
+            f"پایان: {event.get('ends_at') or 'ثبت نشده'}"
+        )
+    if not events:
+        lines.append("کمپینی برای نمایش وجود ندارد.")
+    send(chat, "\n\n".join(lines),
+         inline([[{"text": "🔙 مرکز جشنواره‌ها", "callback_data": "campaign_hub_home"}]]))
+
+
+def show_campaign_hub_raffles(chat):
+    raffles = campaign_hub.list_raffles(limit=30)
+    lines = ["🎁 قرعه‌کشی‌ها", ""]
+    rows = []
+    for raffle in raffles:
+        lines.append(
+            f"#{raffle['id']} | {raffle['title']}\n"
+            f"جایزه: {raffle['prize']}\n"
+            f"شرکت‌کنندگان: {raffle['entries_count']} | وضعیت: {raffle['status']}"
+        )
+        if raffle["status"] == "open":
+            rows.append([{"text": f"🎲 قرعه‌کشی #{raffle['id']}", "callback_data": f"campaign_hub_draw:{raffle['id']}"}])
+            rows.append([{"text": f"⛔ بستن #{raffle['id']}", "callback_data": f"campaign_hub_close:{raffle['id']}"}])
+    if not raffles:
+        lines.append("هنوز قرعه‌کشی‌ای ساخته نشده است.")
+    rows.append([{"text": "➕ ساخت قرعه‌کشی", "callback_data": "campaign_hub_raffle_new"}])
+    rows.append([{"text": "🔙 مرکز جشنواره‌ها", "callback_data": "campaign_hub_home"}])
+    send(chat, "\n\n".join(lines), inline(rows))
+
+
+def show_campaign_hub_scheduled(chat):
+    posts = campaign_hub.list_scheduled_posts(limit=30)
+    labels = {"scheduled": "زمان‌بندی‌شده", "sending": "در حال ارسال",
+              "published": "منتشرشده", "failed": "ناموفق", "cancelled": "لغوشده"}
+    lines = ["🗓 پست‌های زمان‌بندی‌شده", ""]
+    rows = []
+    for post in posts:
+        lines.append(f"#{post['id']} | {labels.get(post['status'], post['status'])}\n{post['scheduled_at']}\n{post.get('text') or 'پست تصویری'}")
+        if post["status"] == "scheduled":
+            rows.append([{"text": f"لغو پست #{post['id']}", "callback_data": f"campaign_hub_post_cancel:{post['id']}"}])
+    if not posts:
+        lines.append("پستی ثبت نشده است. زمان‌بندی خودکار هنوز به فرایند ارسال متصل نشده است.")
+    rows.append([{"text": "🔙 مرکز جشنواره‌ها", "callback_data": "campaign_hub_home"}])
+    send(chat, "\n\n".join(lines), inline(rows))
+
+
+
 def process_message(message):
     user = get_user(message)
     chat = get_chat(message)
     text = (message.get("text") or "").strip()
 
     if not user or not chat:
+        return
+
+
+    state, state_data = state_payload(user)
+    if state == "admin_campaign_raffle_title":
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+        if not 3 <= len(text) <= 100:
+            send(chat, "عنوان باید بین ۳ تا ۱۰۰ نویسه باشد.")
+            return
+        state_data["title"] = text
+        set_admin_state(user, "admin_campaign_raffle_prize", state_data)
+        send(chat, "شرح جایزه را وارد کن:")
+        return
+    if state == "admin_campaign_raffle_prize":
+        if not 2 <= len(text) <= 300:
+            send(chat, "شرح جایزه باید بین ۲ تا ۳۰۰ نویسه باشد.")
+            return
+        state_data["prize"] = text
+        set_admin_state(user, "admin_campaign_raffle_conditions", state_data)
+        send(chat, "شرایط شرکت را وارد کن؛ اگر شرطی ندارد، فقط «-» بفرست:")
+        return
+    if state == "admin_campaign_raffle_conditions":
+        state_data["conditions"] = "" if text == "-" else text
+        set_admin_state(user, "admin_campaign_raffle_close", state_data)
+        send(chat, "زمان پایان را با قالب ISO و منطقه زمانی وارد کن؛ مثال 2026-12-25T20:00:00+03:30. برای بدون مهلت «-» بفرست:")
+        return
+    if state == "admin_campaign_raffle_close":
+        try:
+            closes_at = "" if text == "-" else text
+            raffle_id = campaign_hub.create_raffle(
+                state_data["title"], state_data["prize"],
+                state_data.get("conditions", ""), closes_at
+            )
+            clear_state(user)
+            db.admin_log(user, "campaign_raffle_create", f"raffle_id={raffle_id}")
+            send(chat, f"قرعه‌کشی #{raffle_id} ساخته شد. فعلاً در وضعیت ثبت شرکت‌کننده قرار دارد؛ برای نمایش عمومی، لینک یا دکمه ورود باید منتشر شود.",
+                 inline([[{"text": "🎁 مدیریت قرعه‌کشی‌ها", "callback_data": "campaign_hub_raffles"}]]))
+        except Exception as exc:
+            send(chat, f"ثبت قرعه‌کشی انجام نشد: {str(exc)[:180]}")
         return
 
     # ----------------------------------------------
@@ -4558,6 +4681,19 @@ def process_message(message):
         if text == "📊 ورود قیمت خرید از اکسل":
             set_admin_state(user, "admin_cost_price_import", {})
             send(chat, "دو ستون شناسه تنوع و قیمت خرید را از Excel کپی و اینجا ارسال کن. هر ردیف: شناسه<TAB>قیمت خرید (تومان). ردیف عنوان ستون را هم می‌توانی بفرستی.")
+            return
+
+
+        if text == "🎁 قرعه‌کشی‌ها":
+            raffles = campaign_hub.list_raffles(open_only=True, limit=20)
+            rows = []
+            lines = ["🎁 قرعه‌کشی‌های فعال", ""]
+            for raffle in raffles:
+                lines.append(f"#{raffle['id']} | {raffle['title']}\nجایزه: {raffle['prize']}\n{raffle.get('conditions') or 'شرایط خاصی ثبت نشده است.'}")
+                rows.append([{"text": f"🎟 شرکت در #{raffle['id']}", "callback_data": f"campaign_hub_join:{raffle['id']}"}])
+            if not raffles:
+                lines.append("در حال حاضر قرعه‌کشی فعالی وجود ندارد.")
+            send(chat, "\n\n".join(lines), inline(rows))
             return
 
         if text == "🏷 مدیریت تخفیف‌ها":
@@ -4817,6 +4953,80 @@ def process_callback(callback):
     # ----------------------------------------------
     # عمومی
     # ----------------------------------------------
+
+
+
+    if data.startswith("campaign_hub_join:"):
+        raffle_id = safe_int(data.split(":", 1)[1])
+        try:
+            joined = campaign_hub.register_raffle_entry(raffle_id, user, str(callback.get("from", {}).get("first_name") or ""))
+            send(chat, "ثبت‌نامت در قرعه‌کشی انجام شد." if joined else "ثبت‌نام انجام نشد؛ شاید قبلاً ثبت‌نام کرده‌ای یا مهلت/وضعیت قرعه‌کشی پایان یافته است.")
+        except Exception:
+            log.exception("Raffle registration failed")
+            send(chat, "ثبت‌نام در قرعه‌کشی فعلاً ممکن نیست.")
+        return
+
+    if data == "campaign_hub_home":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_campaign_hub(chat)
+        return
+    if data == "campaign_hub_calendar":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_campaign_hub_calendar(chat)
+        return
+    if data == "campaign_hub_raffles":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_campaign_hub_raffles(chat)
+        return
+    if data == "campaign_hub_scheduled":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_campaign_hub_scheduled(chat)
+        return
+    if data == "campaign_hub_raffle_new":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        set_admin_state(user, "admin_campaign_raffle_title", {})
+        send(chat, "عنوان قرعه‌کشی را وارد کن:")
+        return
+    if data.startswith("campaign_hub_close:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        raffle_id = safe_int(data.split(":", 1)[1])
+        send(chat, "قرعه‌کشی بسته شد." if campaign_hub.close_raffle(raffle_id) else "قرعه‌کشی باز پیدا نشد.",
+             inline([[{"text": "🎁 بازگشت", "callback_data": "campaign_hub_raffles"}]]))
+        return
+    if data.startswith("campaign_hub_draw:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        raffle_id = safe_int(data.split(":", 1)[1])
+        try:
+            winner = campaign_hub.draw_raffle_winner(raffle_id)
+            db.admin_log(user, "campaign_raffle_draw", f"raffle_id={raffle_id};entry_id={winner['id']};user_id={winner['user_id']}")
+            send(chat, f"🎉 نتیجه قرعه‌کشی #{raffle_id}\nشناسه برنده: {winner['user_id']}\nنام ثبت‌شده: {winner.get('display_name') or '-'}",
+                 inline([[{"text": "🎁 بازگشت", "callback_data": "campaign_hub_raffles"}]]))
+        except Exception as exc:
+            send(chat, f"قرعه‌کشی انجام نشد: {str(exc)[:180]}",
+                 inline([[{"text": "🎁 بازگشت", "callback_data": "campaign_hub_raffles"}]]))
+        return
+    if data.startswith("campaign_hub_post_cancel:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        post_id = safe_int(data.split(":", 1)[1])
+        send(chat, "پست زمان‌بندی‌شده لغو شد." if campaign_hub.cancel_scheduled_post(post_id) else "این پست دیگر قابل لغو نیست.",
+             inline([[{"text": "🗓 بازگشت", "callback_data": "campaign_hub_scheduled"}]]))
+        return
 
     # -------------------------------------------------
     # استودیو محتوای کمپین
@@ -6637,6 +6847,7 @@ def handle_update(update):
 
 def main():
     db.init_db()
+    campaign_hub.ensure_schema()
 
     log.info(
         "Gam Style bot started"
