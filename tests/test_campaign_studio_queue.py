@@ -36,6 +36,18 @@ class CampaignStudioQueueTests(unittest.TestCase):
         self.assertEqual(db.count_campaign_studio_queue(), 1)
         self.assertEqual(db.get_campaign_studio_asset(self.campaign_id, 20)["image_file_id"], "second")
 
+    def test_full_queue_reset_removes_ready_and_published_records(self):
+        item1 = {"product_id": 10, "variant_id": 20, "product_title": "ساعت"}
+        item2 = {"product_id": 11, "variant_id": 21, "product_title": "کاپشن"}
+        db.save_campaign_studio_asset(self.campaign_id, item1, "ready-image")
+        db.save_campaign_studio_asset(self.campaign_id, item2, "published-image")
+        published = db.get_campaign_studio_asset(self.campaign_id, 21)
+        db.mark_campaign_studio_asset_published(published["id"])
+        counts = db.reset_campaign_studio_queue()
+        self.assertEqual(counts, {"ready": 1, "published": 1, "total": 2})
+        self.assertEqual(db.count_campaign_studio_queue(), 0)
+        self.assertEqual(db.reset_campaign_studio_queue(), {"ready": 0, "published": 0, "total": 0})
+
     def test_custom_caption_persists_and_only_updates_ready_items(self):
         item = {"product_id": 10, "variant_id": 20, "product_title": "ساعت"}
         db.save_campaign_studio_asset(self.campaign_id, item, "image-id")
