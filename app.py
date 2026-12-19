@@ -66,6 +66,7 @@ def admin_home():
         "keyboard": [
             [{"text": "📦 کالاها"}, {"text": "🧾 فروش و سفارش‌ها"}],
             [{"text": "🎯 بازاریابی و جشنواره"}, {"text": "⚙️ تنظیمات فروشگاه"}],
+            [{"text": "📣 مدیریت کانال"}],
             [{"text": "📘 راهنما"}],
             [{"text": "🚪 خروج از مدیریت"}]
         ],
@@ -112,6 +113,70 @@ def show_admin_marketing_menu(chat):
             [{"text": "📈 گزارش تخفیف‌ها", "callback_data": "admin_action:discount_report"}],
             [{"text": "📢 ارسال پیام عمومی", "callback_data": "admin_action:broadcast"}],
         ])
+
+
+
+def show_admin_channel_menu(chat):
+    rows = [
+        [{"text": "📋 اطلاعات کانال", "callback_data": "channel_info"}],
+        [{"text": "👥 تعداد اعضا و مدیران", "callback_data": "channel_members"}],
+        [{"text": "✏️ تغییر نام کانال", "callback_data": "channel_title"}],
+        [{"text": "📝 تغییر توضیحات کانال", "callback_data": "channel_description"}],
+        [{"text": "📌 سنجاق پیام با شناسه", "callback_data": "channel_pin"}],
+        [{"text": "✏️ ویرایش پیام با شناسه", "callback_data": "channel_edit"}],
+        [{"text": "🗑 حذف پیام با شناسه", "callback_data": "channel_delete"}],
+        [{"text": "🏠 پنل مدیریت", "callback_data": "admin_home"}],
+    ]
+    send(chat, "📣 مدیریت کانال گام استایل\n\nاین بخش فقط عملیات مجاز API بله را اجرا می‌کند. دسترسی ربات در کانال باید متناسب با هر عملیات فعال باشد.", inline(rows))
+
+
+def show_admin_channel_info(chat):
+    try:
+        info = api.get_chat(config.CHANNEL_ID) or {}
+        title = info.get("title") or "-"
+        username = info.get("username") or "-"
+        chat_type = info.get("type") or "-"
+        invite_link = info.get("invite_link") or "در پاسخ API موجود نیست"
+        count = api.get_chat_members_count(config.CHANNEL_ID)
+        pinned = info.get("pinned_message") or {}
+        pinned_id = pinned.get("message_id") or pinned.get("id") or "ندارد"
+        send(chat,
+             "📋 اطلاعات کانال\n\n"
+             f"نام: {title}\n"
+             f"شناسه تنظیم‌شده: {config.CHANNEL_ID}\n"
+             f"نام کاربری: @{username if username != '-' else '-'}\n"
+             f"نوع: {chat_type}\n"
+             f"تعداد اعضا: {count}\n"
+             f"پیام سنجاق‌شده: {pinned_id}\n"
+             f"لینک دعوت: {invite_link}",
+             inline([[{"text": "🔄 تازه‌سازی", "callback_data": "channel_info"}],
+                     [{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+    except Exception as exc:
+        log.exception("Channel info lookup failed")
+        send(chat, f"❌ دریافت اطلاعات کانال ناموفق بود.\n{str(exc)[:220]}",
+             inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+
+
+def show_admin_channel_members(chat):
+    try:
+        count = api.get_chat_members_count(config.CHANNEL_ID)
+        admins = api.get_chat_administrators(config.CHANNEL_ID) or []
+        lines = [f"👥 تعداد اعضای کانال: {count}", "", "مدیران کانال:"]
+        for member in admins[:25]:
+            person = member.get("user") or {}
+            name = " ".join(x for x in [person.get("first_name"), person.get("last_name")] if x) or "بدون نام"
+            username = person.get("username")
+            status = member.get("status") or "administrator"
+            lines.append(f"• {name}" + (f" (@{username})" if username else "") + f" | {status}")
+        if not admins:
+            lines.append("فهرست مدیران از API دریافت نشد.")
+        send(chat, "\n".join(lines),
+             inline([[{"text": "🔄 تازه‌سازی", "callback_data": "channel_members"}],
+                     [{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+    except Exception as exc:
+        log.exception("Channel members lookup failed")
+        send(chat, f"❌ دریافت اعضا و مدیران ناموفق بود.\n{str(exc)[:220]}",
+             inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
 
 
 def show_admin_settings_menu(chat):
@@ -3224,6 +3289,79 @@ def process_admin_state(user, chat, text, state, payload):
         return True
 
 
+    if state == "admin_channel_title":
+        value = text.strip()
+        if not 1 <= len(value) <= 128:
+            send(chat, "نام کانال باید بین ۱ تا ۱۲۸ نویسه باشد.")
+            return True
+        try:
+            api.set_chat_title(config.CHANNEL_ID, value)
+            db.admin_log(user, "channel_title_update", "عنوان کانال تغییر کرد")
+            clear_state(user)
+            send(chat, "✅ نام کانال تغییر کرد.", inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+        except Exception as exc:
+            log.exception("Channel title update failed")
+            send(chat, f"❌ تغییر نام کانال ناموفق بود.\n{str(exc)[:180]}")
+        return True
+
+    if state == "admin_channel_description":
+        value = "" if text.strip() == "-" else text.strip()
+        if len(value) > 255:
+            send(chat, "توضیحات کانال نباید بیشتر از ۲۵۵ نویسه باشد.")
+            return True
+        try:
+            api.set_chat_description(config.CHANNEL_ID, value)
+            db.admin_log(user, "channel_description_update", "توضیحات کانال تغییر کرد")
+            clear_state(user)
+            send(chat, "✅ توضیحات کانال تغییر کرد.", inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+        except Exception as exc:
+            log.exception("Channel description update failed")
+            send(chat, f"❌ تغییر توضیحات کانال ناموفق بود.\n{str(exc)[:180]}")
+        return True
+
+    if state in ("admin_channel_pin_id", "admin_channel_delete_id", "admin_channel_edit_id"):
+        raw = normalize_digits(text).strip()
+        if not raw.isdigit() or int(raw) <= 0:
+            send(chat, "شناسه پیام باید یک عدد صحیح مثبت باشد.")
+            return True
+        message_id = int(raw)
+        if state == "admin_channel_edit_id":
+            set_admin_state(user, "admin_channel_edit_text", {"message_id": message_id})
+            send(chat, "متن جدید پیام را ارسال کن (حداکثر ۴۰۹۶ نویسه):")
+            return True
+        try:
+            if state == "admin_channel_pin_id":
+                api.pin_chat_message(config.CHANNEL_ID, message_id)
+                action = "channel_pin"
+                result_text = "✅ پیام سنجاق شد."
+            else:
+                api.delete_message(config.CHANNEL_ID, message_id)
+                action = "channel_delete"
+                result_text = "✅ پیام حذف شد."
+            db.admin_log(user, action, f"message_id={message_id}")
+            clear_state(user)
+            send(chat, result_text, inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+        except Exception as exc:
+            log.exception("Channel message operation failed")
+            send(chat, f"❌ عملیات روی پیام انجام نشد. شناسه و دسترسی ربات را بررسی کن.\n{str(exc)[:180]}")
+        return True
+
+    if state == "admin_channel_edit_text":
+        message_id = safe_int(payload.get("message_id"))
+        if not message_id:
+            clear_state(user)
+            send(chat, "شناسه پیام معتبر نیست.")
+            return True
+        try:
+            api.edit_message(config.CHANNEL_ID, message_id, text)
+            db.admin_log(user, "channel_message_edit", f"message_id={message_id}")
+            clear_state(user)
+            send(chat, "✅ متن پیام ویرایش شد.", inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+        except Exception as exc:
+            log.exception("Channel message edit failed")
+            send(chat, f"❌ ویرایش پیام انجام نشد.\n{str(exc)[:180]}")
+        return True
+
     if state == "admin_discount_profit_min_amount":
         raw = normalize_digits(text).replace(",", "").strip()
         if not raw.isdigit():
@@ -4754,6 +4892,9 @@ def process_message(message):
             return
         if text == "⚙️ تنظیمات فروشگاه":
             show_admin_settings_menu(chat)
+            return
+        if text == "📣 مدیریت کانال":
+            show_admin_channel_menu(chat)
             return
         if text == "📘 راهنما":
             show_admin_comprehensive_guide(chat, 0)
@@ -6509,7 +6650,15 @@ def process_callback(callback):
         "bot_identity_name",
         "bot_identity_description",
         "bot_identity_remove_photo",
-        "bot_identity_remove_photo_confirm"
+        "bot_identity_remove_photo_confirm",
+        "channel_menu",
+        "channel_info",
+        "channel_members",
+        "channel_title",
+        "channel_description",
+        "channel_pin",
+        "channel_edit",
+        "channel_delete"
     )
 
     if data.startswith(admin_prefixes):
@@ -6519,6 +6668,36 @@ def process_callback(callback):
                 "دسترسی مدیریت معتبر نیست."
             )
             return
+
+    if data == "channel_menu":
+        show_admin_channel_menu(chat)
+        return
+    if data == "channel_info":
+        show_admin_channel_info(chat)
+        return
+    if data == "channel_members":
+        show_admin_channel_members(chat)
+        return
+    if data == "channel_title":
+        set_admin_state(user, "admin_channel_title", {})
+        send(chat, "نام جدید کانال را وارد کن (۱ تا ۱۲۸ نویسه):")
+        return
+    if data == "channel_description":
+        set_admin_state(user, "admin_channel_description", {})
+        send(chat, "توضیحات جدید کانال را وارد کن. برای پاک‌کردن توضیحات، فقط «-» بفرست:")
+        return
+    if data == "channel_pin":
+        set_admin_state(user, "admin_channel_pin_id", {})
+        send(chat, "شناسه عددی پیام کانال را برای سنجاق‌کردن وارد کن:")
+        return
+    if data == "channel_edit":
+        set_admin_state(user, "admin_channel_edit_id", {})
+        send(chat, "شناسه عددی پیام کانال را برای ویرایش وارد کن:")
+        return
+    if data == "channel_delete":
+        set_admin_state(user, "admin_channel_delete_id", {})
+        send(chat, "شناسه عددی پیام کانال را برای حذف وارد کن. این عملیات قابل بازگشت نیست:")
+        return
 
     if data == "bot_identity_info":
         show_bot_identity(chat)
