@@ -4397,7 +4397,6 @@ def show_campaign_hub_raffles(chat):
     if not raffles:
         lines.append("هنوز قرعه‌کشی‌ای ساخته نشده است.")
     rows.append([{"text": "➕ ساخت قرعه‌کشی", "callback_data": "campaign_hub_raffle_new"}])
-    rows.append([{"text": "➕ زمان‌بندی پیام متنی", "callback_data": "campaign_hub_post_new"}])
     rows.append([{"text": "🔙 مرکز جشنواره‌ها", "callback_data": "campaign_hub_home"}])
     send(chat, "\n\n".join(lines), inline(rows))
 
@@ -4413,7 +4412,8 @@ def show_campaign_hub_scheduled(chat):
         if post["status"] == "scheduled":
             rows.append([{"text": f"لغو پست #{post['id']}", "callback_data": f"campaign_hub_post_cancel:{post['id']}"}])
     if not posts:
-        lines.append("پستی ثبت نشده است. زمان‌بندی خودکار هنوز به فرایند ارسال متصل نشده است.")
+        lines.append("هنوز پستی زمان‌بندی نشده است.")
+    rows.append([{"text": "➕ زمان‌بندی پیام متنی", "callback_data": "campaign_hub_post_new"}])
     rows.append([{"text": "🔙 مرکز جشنواره‌ها", "callback_data": "campaign_hub_home"}])
     send(chat, "\n\n".join(lines), inline(rows))
 
