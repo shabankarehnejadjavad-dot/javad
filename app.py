@@ -4397,6 +4397,7 @@ def show_campaign_hub_raffles(chat):
     if not raffles:
         lines.append("هنوز قرعه‌کشی‌ای ساخته نشده است.")
     rows.append([{"text": "➕ ساخت قرعه‌کشی", "callback_data": "campaign_hub_raffle_new"}])
+    rows.append([{"text": "➕ زمان‌بندی پیام متنی", "callback_data": "campaign_hub_post_new"}])
     rows.append([{"text": "🔙 مرکز جشنواره‌ها", "callback_data": "campaign_hub_home"}])
     send(chat, "\n\n".join(lines), inline(rows))
 
@@ -4441,6 +4442,33 @@ def process_message(message):
 
 
     state, state_data = state_payload(user)
+
+    if state == "admin_campaign_post_text" and not text.startswith("/"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+        if not text or len(text) > 3500:
+            send(chat, "متن پیام باید بین ۱ تا ۳۵۰۰ نویسه باشد.")
+            return
+        state_data["text"] = text
+        set_admin_state(user, "admin_campaign_post_time", state_data)
+        send(chat, "زمان انتشار را با تاریخ، ساعت و منطقه زمانی وارد کن؛ مثال 2026-12-20T09:00:00+03:30:")
+        return
+    if state == "admin_campaign_post_time" and not text.startswith("/"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
+        try:
+            post_id = campaign_hub.create_scheduled_post(None, state_data.get("text", ""), "", text)
+            clear_state(user)
+            db.admin_log(user, "campaign_scheduled_post_create", f"post_id={post_id}")
+            send(chat, f"پیام متنی برای انتشار زمان‌بندی شد. شناسه: #{post_id}",
+                 inline([[{"text": "🗓 مشاهده زمان‌بندی‌ها", "callback_data": "campaign_hub_scheduled"}]]))
+        except Exception as exc:
+            send(chat, f"زمان‌بندی انجام نشد: {str(exc)[:180]}")
+        return
     if state == "admin_campaign_raffle_title" and not text.startswith("/"):
         if not admin_required(user):
             clear_state(user)
@@ -4996,6 +5024,20 @@ def process_callback(callback):
             send(chat, "دسترسی مدیریت معتبر نیست.")
             return
         show_campaign_hub_raffles(chat)
+        return
+
+    if data == "campaign_hub_report":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        show_discount_report(chat)
+        return
+    if data == "campaign_hub_post_new":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        set_admin_state(user, "admin_campaign_post_text", {})
+        send(chat, "متن پیام تبلیغاتی را وارد کن. پیام پس از رسیدن زمان تعیین‌شده در کانال منتشر می‌شود:")
         return
     if data == "campaign_hub_scheduled":
         if not admin_required(user):
@@ -6858,6 +6900,28 @@ def handle_update(update):
 # اجرای ربات
 # ==================================================
 
+
+def run_campaign_scheduled_post_worker():
+    channel_id = str(getattr(config, "CHANNEL_ID", "") or "").strip()
+    if not channel_id:
+        return
+    try:
+        posts = campaign_hub.claim_due_scheduled_posts(limit=5)
+    except Exception:
+        log.exception("Could not claim scheduled campaign posts")
+        return
+    for post in posts:
+        try:
+            if post.get("image_file_id"):
+                api.send_photo(channel_id, post["image_file_id"], caption=post.get("text") or "")
+            else:
+                api.send(channel_id, post.get("text") or "")
+            campaign_hub.finish_scheduled_post(post["id"], True)
+        except Exception as exc:
+            campaign_hub.finish_scheduled_post(post["id"], False, str(exc))
+            log.exception("Scheduled campaign post failed: %s", post.get("id"))
+
+
 def main():
     db.init_db()
     campaign_hub.ensure_schema()
@@ -6889,6 +6953,8 @@ def main():
                             "Update processing failed: %s",
                             update.get("update_id")
                         )
+
+                run_campaign_scheduled_post_worker()
 
             except KeyboardInterrupt:
                 break
