@@ -6,7 +6,7 @@ orders, discount rules and the permanent creative queue remain untouched.
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 import db
 
@@ -24,6 +24,7 @@ def ensure_schema():
             title TEXT NOT NULL,
             prize TEXT NOT NULL,
             conditions TEXT NOT NULL DEFAULT '',
+            starts_at TEXT NOT NULL DEFAULT '',
             closes_at TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'open'
                 CHECK(status IN ('open','drawn','closed')),
@@ -60,6 +61,11 @@ def ensure_schema():
         CREATE INDEX IF NOT EXISTS idx_campaign_scheduled_due
             ON campaign_scheduled_posts(status, scheduled_at);
         """)
+        raffle_columns = {
+            row["name"] for row in con.execute("PRAGMA table_info(campaign_raffles)").fetchall()
+        }
+        if "starts_at" not in raffle_columns:
+            con.execute("ALTER TABLE campaign_raffles ADD COLUMN starts_at TEXT NOT NULL DEFAULT ''")
 
 
 def list_calendar_events():
@@ -74,9 +80,23 @@ def list_calendar_events():
         return [dict(row) for row in rows]
 
 
-def create_raffle(title, prize, conditions="", closes_at="", campaign_id=None):
+def create_raffle(title, prize, conditions="", closes_at="", campaign_id=None, starts_at=None):
     title, prize = str(title or "").strip(), str(prize or "").strip()
     conditions, closes_at = str(conditions or "").strip(), str(closes_at or "").strip()
+    iran_tz = timezone(timedelta(hours=3, minutes=30))
+    if starts_at:
+        try:
+            parsed_start = datetime.fromisoformat(str(starts_at).replace("Z", "+00:00"))
+            if parsed_start.tzinfo is None:
+                raise ValueError("timezone required")
+            starts_at = parsed_start.astimezone(timezone.utc).isoformat(timespec="seconds")
+        except ValueError as exc:
+            raise ValueError("زمان شروع معتبر نیست؛ از قالب ISO استفاده کن.") from exc
+    else:
+        local_midnight = datetime.now(timezone.utc).astimezone(iran_tz).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        starts_at = local_midnight.astimezone(timezone.utc).isoformat(timespec="seconds")
     if not 3 <= len(title) <= 100:
         raise ValueError("عنوان قرعه‌کشی باید بین ۳ تا ۱۰۰ نویسه باشد.")
     if not 2 <= len(prize) <= 300:
@@ -93,10 +113,10 @@ def create_raffle(title, prize, conditions="", closes_at="", campaign_id=None):
     with db.connect() as con:
         cur = con.execute("""
             INSERT INTO campaign_raffles(
-                campaign_id,title,prize,conditions,closes_at,status,created_at
-            ) VALUES(?,?,?,?,?,'open',?)
+                campaign_id,title,prize,conditions,starts_at,closes_at,status,created_at
+            ) VALUES(?,?,?,?,?,?,'open',?)
         """, (int(campaign_id) if campaign_id else None, title, prize,
-              conditions, closes_at, _now()))
+              conditions, starts_at, closes_at, _now()))
         return int(cur.lastrowid)
 
 
@@ -106,7 +126,7 @@ def _sync_approved_buyers(con, raffle):
         return 0
 
     raffle_id = int(raffle["id"])
-    starts_at = str(raffle["created_at"] or "")
+    starts_at = str(raffle["starts_at"] or raffle["created_at"] or "")
     closes_at = str(raffle["closes_at"] or "")
 
     if closes_at:
@@ -118,32 +138,28 @@ def _sync_approved_buyers(con, raffle):
         except ValueError:
             return 0
 
+    date_filter = "AND created_at <= ?" if closes_at else ""
     params = [starts_at]
-    date_filter = "AND o.created_at >= ?"
     if closes_at:
-        date_filter += " AND o.created_at <= ?"
         params.append(closes_at)
 
     buyers = con.execute(
         """
-        SELECT o.user_id,
-               COALESCE(
-                   (SELECT NULLIF(o2.recipient_name, '')
-                    FROM orders o2
-                    WHERE o2.user_id = o.user_id
-                      AND o2.payment_status = 'approved'
-                      AND o2.created_at >= ?
-                    ORDER BY o2.id ASC LIMIT 1),
-                   ''
-               ) AS display_name
-        FROM orders o
-        WHERE o.payment_status = 'approved'
-          AND o.created_at >= ?
-          {date_filter}
-        GROUP BY o.user_id
-        ORDER BY MIN(o.id)
+        WITH eligible_orders AS (
+            SELECT user_id, MIN(id) AS first_order_id
+            FROM orders
+            WHERE payment_status = 'approved'
+              AND created_at >= ?
+              {date_filter}
+            GROUP BY user_id
+        )
+        SELECT eligible_orders.user_id,
+               COALESCE(orders.recipient_name, '') AS display_name
+        FROM eligible_orders
+        JOIN orders ON orders.id = eligible_orders.first_order_id
+        ORDER BY eligible_orders.first_order_id
         """.format(date_filter=date_filter),
-        [starts_at, *params]
+        params
     ).fetchall()
 
     added = 0
