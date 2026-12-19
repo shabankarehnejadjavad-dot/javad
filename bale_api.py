@@ -157,6 +157,9 @@ class BaleAPI:
     def get_chat_members_count(self, chat_id):
         return self.call("getChatMembersCount", {"chat_id": chat_id})
 
+    def get_chat_member(self, chat_id, user_id):
+        return self.call("getChatMember", {"chat_id": chat_id, "user_id": user_id})
+
     def get_chat_administrators(self, chat_id):
         return self.call("getChatAdministrators", {"chat_id": chat_id})
 
