@@ -36,6 +36,23 @@ class CampaignStudioQueueTests(unittest.TestCase):
         self.assertEqual(db.count_campaign_studio_queue(), 1)
         self.assertEqual(db.get_campaign_studio_asset(self.campaign_id, 20)["image_file_id"], "second")
 
+    def test_custom_caption_persists_and_only_updates_ready_items(self):
+        item = {"product_id": 10, "variant_id": 20, "product_title": "ساعت"}
+        db.save_campaign_studio_asset(self.campaign_id, item, "image-id")
+        saved = db.get_campaign_studio_asset(self.campaign_id, 20)
+        self.assertTrue(db.set_campaign_studio_caption(saved["id"], "کپشن اختصاصی محصول"))
+        loaded = db.get_campaign_studio_queue_item(saved["id"], ready_only=True)
+        self.assertEqual(loaded["custom_caption"], "کپشن اختصاصی محصول")
+        self.assertTrue(db.mark_campaign_studio_asset_published(saved["id"]))
+        self.assertFalse(db.set_campaign_studio_caption(saved["id"], "ویرایش بعد از انتشار"))
+
+    def test_custom_caption_length_is_limited(self):
+        item = {"product_id": 10, "variant_id": 20, "product_title": "ساعت"}
+        db.save_campaign_studio_asset(self.campaign_id, item, "image-id")
+        saved = db.get_campaign_studio_asset(self.campaign_id, 20)
+        with self.assertRaises(ValueError):
+            db.set_campaign_studio_caption(saved["id"], "x" * 1001)
+
 
 if __name__ == "__main__":
     unittest.main()
