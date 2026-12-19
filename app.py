@@ -125,6 +125,8 @@ def show_admin_channel_menu(chat):
         [{"text": "📌 سنجاق پیام با شناسه", "callback_data": "channel_pin"}],
         [{"text": "✏️ ویرایش پیام با شناسه", "callback_data": "channel_edit"}],
         [{"text": "🗑 حذف پیام با شناسه", "callback_data": "channel_delete"}],
+        [{"text": "🎨 انتشار محتوا", "callback_data": "admin_action:studio"}],
+        [{"text": "🗓 زمان‌بندی پیام", "callback_data": "campaign_hub_post_new"}],
         [{"text": "🏠 پنل مدیریت", "callback_data": "admin_home"}],
     ]
     send(chat, "📣 مدیریت کانال گام استایل\n\nاین بخش فقط عملیات مجاز API بله را اجرا می‌کند. دسترسی ربات در کانال باید متناسب با هر عملیات فعال باشد.", inline(rows))
@@ -138,6 +140,19 @@ def show_admin_channel_info(chat):
         chat_type = info.get("type") or "-"
         invite_link = info.get("invite_link") or "در پاسخ API موجود نیست"
         count = api.get_chat_members_count(config.CHANNEL_ID)
+        me = api.get_me() or {}
+        bot_member = api.get_chat_member(config.CHANNEL_ID, me.get("id")) or {}
+        rights = [
+            ("ارسال پست", "can_post_messages"),
+            ("ویرایش پیام‌ها", "can_edit_messages"),
+            ("حذف پیام‌ها", "can_delete_messages"),
+            ("تغییر مشخصات", "can_change_info"),
+            ("دعوت اعضا", "can_invite_users"),
+        ]
+        rights_text = "\\n".join(
+            f"{'✅' if bot_member.get(key) else '❌'} {label}"
+            for label, key in rights
+        )
         pinned = info.get("pinned_message") or {}
         pinned_id = pinned.get("message_id") or pinned.get("id") or "ندارد"
         send(chat,
@@ -148,7 +163,8 @@ def show_admin_channel_info(chat):
              f"نوع: {chat_type}\n"
              f"تعداد اعضا: {count}\n"
              f"پیام سنجاق‌شده: {pinned_id}\n"
-             f"لینک دعوت: {invite_link}",
+             f"لینک دعوت: {invite_link}\\n\\n"
+              f"دسترسی‌های ربات:\\n{rights_text}",
              inline([[{"text": "🔄 تازه‌سازی", "callback_data": "channel_info"}],
                      [{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
     except Exception as exc:
@@ -3332,15 +3348,14 @@ def process_admin_state(user, chat, text, state, payload):
         try:
             if state == "admin_channel_pin_id":
                 api.pin_chat_message(config.CHANNEL_ID, message_id)
-                action = "channel_pin"
-                result_text = "✅ پیام سنجاق شد."
+                db.admin_log(user, "channel_pin", f"message_id={message_id}")
+                clear_state(user)
+                send(chat, "✅ پیام سنجاق شد.", inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
             else:
-                api.delete_message(config.CHANNEL_ID, message_id)
-                action = "channel_delete"
-                result_text = "✅ پیام حذف شد."
-            db.admin_log(user, action, f"message_id={message_id}")
-            clear_state(user)
-            send(chat, result_text, inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+                set_admin_state(user, "admin_channel_delete_confirm", {"message_id": message_id})
+                send(chat, f"⚠️ پیام شماره {message_id} از کانال حذف شود؟ این عملیات قابل بازگشت نیست.",
+                     inline([[{"text": "🗑 بله، حذف شود", "callback_data": "channel_delete_confirm"}],
+                             [{"text": "↩️ انصراف", "callback_data": "channel_delete_cancel"}]]))
         except Exception as exc:
             log.exception("Channel message operation failed")
             send(chat, f"❌ عملیات روی پیام انجام نشد. شناسه و دسترسی ربات را بررسی کن.\n{str(exc)[:180]}")
@@ -6658,7 +6673,9 @@ def process_callback(callback):
         "channel_description",
         "channel_pin",
         "channel_edit",
-        "channel_delete"
+        "channel_delete",
+        "channel_delete_confirm",
+        "channel_delete_cancel"
     )
 
     if data.startswith(admin_prefixes):
@@ -6697,6 +6714,25 @@ def process_callback(callback):
     if data == "channel_delete":
         set_admin_state(user, "admin_channel_delete_id", {})
         send(chat, "شناسه عددی پیام کانال را برای حذف وارد کن. این عملیات قابل بازگشت نیست:")
+        return
+    if data == "channel_delete_confirm":
+        state, payload = state_payload(user)
+        if state != "admin_channel_delete_confirm":
+            send(chat, "درخواست حذف معتبر نیست یا منقضی شده است.")
+            return
+        message_id = safe_int(payload.get("message_id"))
+        try:
+            api.delete_message(config.CHANNEL_ID, message_id)
+            db.admin_log(user, "channel_delete", f"message_id={message_id}")
+            clear_state(user)
+            send(chat, "✅ پیام حذف شد.", inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
+        except Exception as exc:
+            log.exception("Channel message delete failed")
+            send(chat, f"❌ حذف پیام انجام نشد. شناسه و دسترسی ربات را بررسی کن.\\n{str(exc)[:180]}")
+        return
+    if data == "channel_delete_cancel":
+        clear_state(user)
+        send(chat, "حذف پیام لغو شد.", inline([[{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
         return
 
     if data == "bot_identity_info":
