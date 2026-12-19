@@ -15,7 +15,6 @@ from bale_api import BaleAPI
 from keyboards import (
     main_menu, inline, variants, quantities, cart_menu,
     shipping_menu, admin_order_menu, product_list,
-    admin_confirm
 )
 
 logging.basicConfig(
@@ -6831,10 +6830,10 @@ def process_callback(callback):
             send(
                 chat,
                 "از تغییر وضعیت محصول مطمئن هستید؟",
-                admin_confirm(
-                    "toggle_product",
-                    product_id
-                )
+                inline([
+                    [{"text":"✅ بله، تغییر بده","callback_data":f"confirm:toggle_product:{product_id}","style":"success"}],
+                    [{"text":"↩️ انصراف","callback_data":f"admin_product:{product_id}"}]
+                ])
             )
 
         except Exception:
