@@ -55,10 +55,17 @@ class CampaignHubTests(unittest.TestCase):
             campaign_hub.draw_raffle_winner(rid)
 
     def test_scheduled_post_claim_and_finish(self):
-        pid = campaign_hub.create_scheduled_post(None, "اطلاعیه", "", "2099-01-01T10:00:00+03:30")
-        self.assertEqual(campaign_hub.list_scheduled_posts()[0]["status"], "scheduled")
-        self.assertTrue(campaign_hub.cancel_scheduled_post(pid))
+        pid = campaign_hub.create_scheduled_post(None, "اطلاعیه", "", "2000-01-01T10:00:00+03:30")
+        claimed = campaign_hub.claim_due_scheduled_posts()
+        self.assertEqual([item["id"] for item in claimed], [pid])
+        self.assertEqual(claimed[0]["status"], "sending")
+        self.assertTrue(campaign_hub.finish_scheduled_post(pid, True))
+        self.assertEqual(campaign_hub.list_scheduled_posts()[0]["status"], "published")
         self.assertFalse(campaign_hub.cancel_scheduled_post(pid))
+
+    def test_raffle_deadline_requires_timezone(self):
+        with self.assertRaises(ValueError):
+            campaign_hub.create_raffle("جشنواره", "جایزه", closes_at="2026-12-25T20:00:00")
 
 
 if __name__ == "__main__":
