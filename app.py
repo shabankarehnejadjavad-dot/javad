@@ -437,23 +437,58 @@ def show_discount_admin(chat):
 def show_discount_campaigns(chat):
     campaigns = db.list_discount_campaigns()
     labels = {"draft":"پیش‌نویس","scheduled":"زمان‌بندی‌شده","active":"فعال","paused":"متوقف","ended":"پایان‌یافته","archived":"بایگانی"}
-    lines = ["📋 تخفیف‌های ثبت‌شده", ""]
+    lines = ["📋 تخفیف‌های ثبت‌شده", "برای مشاهده و مدیریت، هر تخفیف را انتخاب کن.", ""]
     rows = []
     if not campaigns:
         lines.append("هنوز تخفیفی ثبت نشده است.")
     for item in campaigns[:15]:
-        lines.append(f"#{item['id']} | {item['title']} | {labels.get(item['status'],item['status'])}")
-        if item["status"] != "archived":
-            label = "⏸ توقف" if item["status"] in ("active","scheduled") else "▶️ فعال‌سازی"
-            rows.append([{"text":f"✏️ ویرایش #{item['id']}","callback_data":f"discount_campaign_edit:{item['id']}"},
-                         {"text":f"🗄 بایگانی #{item['id']}","callback_data":f"discount_campaign_archive:{item['id']}"}])
-            rows.append([{"text":f"{label} #{item['id']}","callback_data":f"discount_campaign_toggle:{item['id']}"}])
-        else:
-            rows.append([{"text":f"♻️ بازگردانی #{item['id']}","callback_data":f"discount_campaign_restore:{item['id']}"}])
-        rows.append([{"text":f"🗑 حذف دائمی #{item['id']}","callback_data":f"discount_campaign_delete:{item['id']}","style":"danger"}])
+        status = labels.get(item.get("status"), item.get("status", "نامشخص"))
+        lines.append(f"#{item['id']} | {item['title']} | {status}")
+        rows.append([{"text":f"🔎 مشاهده تخفیف #{item['id']}","callback_data":f"discount_campaign_view:{item['id']}"}])
     rows.append([{"text":"📘 راهنمای مدیریت تخفیف‌ها","callback_data":"discount_management_guide:0"}])
     rows.append([{"text":"🔙 بازگشت به تخفیف‌ها","callback_data":"discount_admin"}])
     send(chat,"\n".join(lines),inline(rows))
+
+
+def show_discount_campaign_detail(chat, campaign_id):
+    campaign = next(
+        (item for item in db.list_discount_campaigns() if int(item["id"]) == int(campaign_id)),
+        None
+    )
+    if not campaign:
+        send(chat, "تخفیف موردنظر پیدا نشد.", inline([[{"text":"🔙 فهرست تخفیف‌ها","callback_data":"discount_campaigns"}]]))
+        return
+
+    labels = {"draft":"پیش‌نویس","scheduled":"زمان‌بندی‌شده","active":"فعال","paused":"متوقف","ended":"پایان‌یافته","archived":"بایگانی"}
+    status = labels.get(campaign.get("status"), campaign.get("status", "نامشخص"))
+    starts_at = str(campaign.get("starts_at") or "").replace("T", " ")[:16] or "بدون محدودیت"
+    ends_at = str(campaign.get("ends_at") or "").replace("T", " ")[:16] or "بدون محدودیت"
+    max_uses = int(campaign.get("max_uses") or 0)
+    max_per_customer = int(campaign.get("max_uses_per_customer") or 0)
+    text = (
+        f"🏷 جزئیات تخفیف #{campaign['id']}\n\n"
+        f"نام: {campaign.get('title') or 'بدون نام'}\n"
+        f"وضعیت: {status}\n"
+        f"شروع: {starts_at}\n"
+        f"پایان: {ends_at}\n"
+        f"تعداد قوانین: {campaign.get('rules_count', 0)}\n"
+        f"تعداد کدها: {campaign.get('codes_count', 0)}\n"
+        f"سقف استفاده: {max_uses or 'نامحدود'}\n"
+        f"سقف هر مشتری: {max_per_customer or 'نامحدود'}"
+    )
+    rows = []
+    if campaign.get("status") == "archived":
+        rows.append([{"text":"♻️ بازگردانی تخفیف","callback_data":f"discount_campaign_restore:{campaign['id']}"}])
+    else:
+        toggle_label = "⏸ توقف تخفیف" if campaign.get("status") in ("active", "scheduled") else "▶️ فعال‌سازی تخفیف"
+        rows.extend([
+            [{"text":"✏️ ویرایش تخفیف","callback_data":f"discount_campaign_edit:{campaign['id']}"}],
+            [{"text":toggle_label,"callback_data":f"discount_campaign_toggle:{campaign['id']}"}],
+            [{"text":"🗄 بایگانی تخفیف","callback_data":f"discount_campaign_archive:{campaign['id']}"}],
+        ])
+    rows.append([{"text":"🗑 حذف دائمی تخفیف","callback_data":f"discount_campaign_delete:{campaign['id']}","style":"danger"}])
+    rows.append([{"text":"🔙 بازگشت به فهرست","callback_data":"discount_campaigns"}])
+    send(chat, text, inline(rows))
 
 
 def show_discount_management_guide(chat, page=0):
@@ -5763,6 +5798,14 @@ def process_callback(callback):
         send(chat, "ویرایش کف سود محصول لغو شد.", admin_home())
         return
 
+    if data.startswith("discount_campaign_view:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        campaign_id = safe_int(data.split(":", 1)[1])
+        show_discount_campaign_detail(chat, campaign_id)
+        return
+
     if data.startswith("discount_campaign_edit:"):
         if not admin_required(user):
             send(chat, "دسترسی مدیریت معتبر نیست.")
@@ -5796,7 +5839,7 @@ def process_callback(callback):
             db.admin_log(user,"discount_campaign_edit",f"campaign_id={payload['campaign_id']}")
             clear_state(user)
             send(chat,"✅ تغییرات کمپین ذخیره شد.")
-            show_discount_admin(chat)
+            show_discount_campaign_detail(chat, payload["campaign_id"])
         except Exception as exc:
             send(chat,f"ویرایش کمپین ناموفق بود: {exc}")
         return
@@ -5805,9 +5848,10 @@ def process_callback(callback):
         if not admin_required(user):
             send(chat,"دسترسی مدیریت معتبر نیست.")
             return
+        _, payload = state_payload(user)
         clear_state(user)
         send(chat,"ویرایش لغو شد؛ اطلاعات قبلی حفظ شد.")
-        show_discount_admin(chat)
+        show_discount_campaign_detail(chat, payload.get("campaign_id"))
         return
 
     if data.startswith("discount_campaign_archive:"):
@@ -5840,16 +5884,17 @@ def process_callback(callback):
         db.admin_log(user,"discount_campaign_archive",f"campaign_id={campaign_id}")
         clear_state(user)
         send(chat,"✅ کمپین بایگانی شد و دیگر تخفیف آن اعمال نمی‌شود.")
-        show_discount_admin(chat)
+        show_discount_campaign_detail(chat, campaign_id)
         return
 
     if data == "discount_campaign_archive_cancel":
         if not admin_required(user):
             send(chat,"دسترسی مدیریت معتبر نیست.")
             return
+        _, payload = state_payload(user)
         clear_state(user)
-        send(chat,"عملیات حذف لغو شد.")
-        show_discount_admin(chat)
+        send(chat,"عملیات بایگانی لغو شد.")
+        show_discount_campaign_detail(chat, payload.get("campaign_id"))
         return
 
     if data.startswith("discount_campaign_delete:"):
@@ -5917,9 +5962,10 @@ def process_callback(callback):
         if not admin_required(user):
             send(chat,"دسترسی مدیریت معتبر نیست.")
             return
+        _, payload = state_payload(user)
         clear_state(user)
         send(chat,"حذف دائمی لغو شد؛ هیچ اطلاعاتی تغییر نکرد.")
-        show_discount_campaigns(chat)
+        show_discount_campaign_detail(chat, payload.get("campaign_id"))
         return
 
     if data.startswith("discount_campaign_restore:"):
@@ -5934,7 +5980,7 @@ def process_callback(callback):
         db.set_discount_campaign_status(campaign_id,"paused")
         db.admin_log(user,"discount_campaign_restore",f"campaign_id={campaign_id}")
         send(chat,"کمپین بازگردانی شد و در وضعیت متوقف قرار گرفت.")
-        show_discount_admin(chat)
+        show_discount_campaign_detail(chat, campaign_id)
         return
 
     if data == "discount_campaign_create":
@@ -6004,7 +6050,7 @@ def process_callback(callback):
         status="paused" if current["status"] in ("active","scheduled") else "active"
         db.set_discount_campaign_status(campaign_id,status)
         db.admin_log(user,"discount_campaign_status",f"campaign_id={campaign_id};status={status}")
-        show_discount_admin(chat)
+        show_discount_campaign_detail(chat, campaign_id)
         return
 
 
