@@ -4427,8 +4427,21 @@ def process_message(message):
         return
 
 
+    if text == "🎁 قرعه‌کشی‌ها":
+        raffles = campaign_hub.list_raffles(open_only=True, limit=20)
+        rows = []
+        lines = ["🎁 قرعه‌کشی‌های فعال", ""]
+        for raffle in raffles:
+            lines.append(f"#{raffle['id']} | {raffle['title']}\nجایزه: {raffle['prize']}\n{raffle.get('conditions') or 'شرایط خاصی ثبت نشده است.'}")
+            rows.append([{"text": f"🎟 شرکت در #{raffle['id']}", "callback_data": f"campaign_hub_join:{raffle['id']}"}])
+        if not raffles:
+            lines.append("در حال حاضر قرعه‌کشی فعالی وجود ندارد.")
+        send(chat, "\n\n".join(lines), inline(rows))
+        return
+
+
     state, state_data = state_payload(user)
-    if state == "admin_campaign_raffle_title":
+    if state == "admin_campaign_raffle_title" and not text.startswith("/"):
         if not admin_required(user):
             clear_state(user)
             send(chat, "نشست مدیریت معتبر نیست.")
@@ -4440,7 +4453,7 @@ def process_message(message):
         set_admin_state(user, "admin_campaign_raffle_prize", state_data)
         send(chat, "شرح جایزه را وارد کن:")
         return
-    if state == "admin_campaign_raffle_prize":
+    if state == "admin_campaign_raffle_prize" and not text.startswith("/"):
         if not 2 <= len(text) <= 300:
             send(chat, "شرح جایزه باید بین ۲ تا ۳۰۰ نویسه باشد.")
             return
@@ -4448,12 +4461,12 @@ def process_message(message):
         set_admin_state(user, "admin_campaign_raffle_conditions", state_data)
         send(chat, "شرایط شرکت را وارد کن؛ اگر شرطی ندارد، فقط «-» بفرست:")
         return
-    if state == "admin_campaign_raffle_conditions":
+    if state == "admin_campaign_raffle_conditions" and not text.startswith("/"):
         state_data["conditions"] = "" if text == "-" else text
         set_admin_state(user, "admin_campaign_raffle_close", state_data)
         send(chat, "زمان پایان را با قالب ISO و منطقه زمانی وارد کن؛ مثال 2026-12-25T20:00:00+03:30. برای بدون مهلت «-» بفرست:")
         return
-    if state == "admin_campaign_raffle_close":
+    if state == "admin_campaign_raffle_close" and not text.startswith("/"):
         try:
             closes_at = "" if text == "-" else text
             raffle_id = campaign_hub.create_raffle(
@@ -4683,18 +4696,6 @@ def process_message(message):
             send(chat, "دو ستون شناسه تنوع و قیمت خرید را از Excel کپی و اینجا ارسال کن. هر ردیف: شناسه<TAB>قیمت خرید (تومان). ردیف عنوان ستون را هم می‌توانی بفرستی.")
             return
 
-
-        if text == "🎁 قرعه‌کشی‌ها":
-            raffles = campaign_hub.list_raffles(open_only=True, limit=20)
-            rows = []
-            lines = ["🎁 قرعه‌کشی‌های فعال", ""]
-            for raffle in raffles:
-                lines.append(f"#{raffle['id']} | {raffle['title']}\nجایزه: {raffle['prize']}\n{raffle.get('conditions') or 'شرایط خاصی ثبت نشده است.'}")
-                rows.append([{"text": f"🎟 شرکت در #{raffle['id']}", "callback_data": f"campaign_hub_join:{raffle['id']}"}])
-            if not raffles:
-                lines.append("در حال حاضر قرعه‌کشی فعالی وجود ندارد.")
-            send(chat, "\n\n".join(lines), inline(rows))
-            return
 
         if text == "🏷 مدیریت تخفیف‌ها":
             show_discount_admin(chat)
