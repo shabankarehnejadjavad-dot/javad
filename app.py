@@ -15,7 +15,7 @@ from bale_api import BaleAPI
 from keyboards import (
     main_menu, inline, variants, quantities, cart_menu,
     shipping_menu, admin_order_menu, product_list,
-    admin_product_menu, admin_variant_menu, admin_confirm
+    admin_confirm
 )
 
 logging.basicConfig(
@@ -2920,49 +2920,31 @@ def show_admin_products(chat):
 
 def show_admin_product(chat, product_id):
     product = db.get_product(product_id)
-
     if not product:
-        send(chat, "محصول پیدا نشد.")
+        send(chat, "محصول پیدا نشد.", inline([[{"text":"🔙 فهرست محصولات","callback_data":"admin_products"}]]))
         return
 
     status = "فعال" if product.get("active") else "غیرفعال"
-
     attrs = product_attributes_text(product)
+    description = str(product.get("description") or "").strip() or "ثبت نشده"
 
     text = (
-        f"📦 {product['title']}\n\n"
-        f"دسته‌بندی: {product_category(product)}\n"
-        f"وضعیت: {status}\n\n"
-        f"📝 توضیحات:\n"
-        f"{product.get('description') or '-'}\n\n"
-        f"{attrs}"
+        f"📦 {product['title']}\n"
+        f"دسته‌بندی: {product_category(product)} | وضعیت: {status}\n\n"
+        f"توضیحات: {description}\n\n"
+        f"{attrs or 'ویژگی خاصی ثبت نشده است.'}\n\n"
+        "عملیات موردنظر را انتخاب کن:"
     )
-
-    menu = admin_product_menu(
-        product_id,
-        bool(product.get("active"))
-    )
-
-    menu_rows = menu.setdefault(
-        "inline_keyboard",
-        []
-    )
-
-    menu_rows.insert(0, [{
-        "text": "📣 انتشار در کانال",
-        "callback_data": f"publish_product:{product_id}"
-    }])
-
-    menu_rows.insert(1, [{
-        "text": "🧩 ویژگی‌های محصول",
-        "callback_data": f"edit_product_attrs:{product_id}"
-    }])
-
-    menu_rows.insert(2, [{
-        "text": "🛡 کف سود این محصول",
-        "callback_data": f"product_profit:{product_id}"
-    }])
-
+    toggle_label = "🔴 غیرفعال کردن محصول" if product.get("active") else "🟢 فعال کردن محصول"
+    menu = inline([
+        [{"text":"📣 انتشار در کانال","callback_data":f"publish_product:{product_id}"}],
+        [{"text":"✏️ ویرایش مشخصات اصلی","callback_data":f"edit_product:{product_id}"}],
+        [{"text":"📋 ویرایش ویژگی‌های محصول","callback_data":f"edit_product_attrs:{product_id}"}],
+        [{"text":"🧩 مدیریت تنوع‌ها، قیمت و موجودی","callback_data":f"edit_variants:{product_id}"}],
+        [{"text":"🛡 تنظیم کف سود محصول","callback_data":f"product_profit:{product_id}"}],
+        [{"text":toggle_label,"callback_data":f"toggle_product:{product_id}"}],
+        [{"text":"🔙 فهرست محصولات","callback_data":"admin_products"}],
+    ])
     send(chat, text, menu)
 
 
@@ -3050,48 +3032,26 @@ def publish_product_to_channel(user, chat, product_id):
 
 
 def show_admin_variants(chat, product_id):
-    options = db.get_variants(
-        product_id,
-        active_only=False
-    )
+    options = db.get_variants(product_id, active_only=False)
+    rows = []
+    lines = ["🧩 تنوع‌های محصول", ""]
 
     if not options:
-        send(
-            chat,
-            "برای این محصول تنوعی ثبت نشده است."
-        )
-        return
+        lines.append("هنوز تنوعی ثبت نشده است. برای شروع، یک تنوع اضافه کن.")
+    else:
+        for item in options:
+            status = "فعال" if item.get("active") else "غیرفعال"
+            lines.append(
+                f"• {item['title']} | {money(item['price'])} | موجودی {item['stock']} | {status}"
+            )
+            rows.append([{
+                "text": f"🔎 مدیریت {item['title']}",
+                "callback_data": f"admin_variant:{item['id']}"
+            }])
 
-    rows = []
-
-    for item in options:
-        status = "فعال" if item.get("active") else "غیرفعال"
-
-        rows.append([{
-            "text": (
-                f"{item['title']} | "
-                f"{money(item['price'])} | "
-                f"موجودی {item['stock']} | "
-                f"{status}"
-            ),
-            "callback_data": f"admin_variant:{item['id']}"
-        }])
-
-    rows.append([{
-        "text": "➕ افزودن تنوع",
-        "callback_data": f"add_variant:{product_id}"
-    }])
-
-    rows.append([{
-        "text": "🔙 بازگشت",
-        "callback_data": f"admin_product:{product_id}"
-    }])
-
-    send(
-        chat,
-        "🧩 تنوع‌های محصول:",
-        inline(rows)
-    )
+    rows.append([{"text":"➕ افزودن تنوع","callback_data":f"add_variant:{product_id}"}])
+    rows.append([{"text":"🔙 بازگشت به محصول","callback_data":f"admin_product:{product_id}"}])
+    send(chat, "\n".join(lines), inline(rows))
 
 
 def show_admin_variant(chat, variant_id):
@@ -3138,8 +3098,8 @@ def show_admin_variant(chat, variant_id):
                 "callback_data": f"variant_attrs:{variant_id}"
             }],
             [{
-                "text": "🔙 بازگشت",
-                "callback_data": "admin_products"
+                "text": "🔙 بازگشت به تنوع‌های محصول",
+                "callback_data": f"edit_variants:{item['product_id']}"
             }]
         ])
     )
