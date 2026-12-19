@@ -107,6 +107,7 @@ def show_admin_marketing_menu(chat):
         "مدیریت تخفیف‌ها، محتوای تبلیغاتی و ارتباط با مشتریان.",
         [
             [{"text": "🏷 مدیریت تخفیف‌ها", "callback_data": "admin_action:discounts"}],
+            [{"text": "🎁 مدیریت قرعه‌کشی‌ها", "callback_data": "campaign_hub_home"}],
             [{"text": "🎨 استودیو محتوا و انتشار", "callback_data": "admin_action:studio"}],
             [{"text": "📈 گزارش تخفیف‌ها", "callback_data": "admin_action:discount_report"}],
             [{"text": "📢 ارسال پیام عمومی", "callback_data": "admin_action:broadcast"}],
@@ -4468,9 +4469,10 @@ def show_campaign_hub_raffles(chat):
             f"جایزه: {raffle['prize']}\n"
             f"شرکت‌کنندگان: {raffle['entries_count']} | وضعیت: {raffle['status']}"
         )
+        if raffle["status"] in ("open", "closed"):
+            rows.append([{"text": f"🎲 اجرای قرعه‌کشی #{raffle['id']}", "callback_data": f"campaign_hub_draw:{raffle['id']}"}])
         if raffle["status"] == "open":
-            rows.append([{"text": f"🎲 قرعه‌کشی #{raffle['id']}", "callback_data": f"campaign_hub_draw:{raffle['id']}"}])
-            rows.append([{"text": f"⛔ بستن #{raffle['id']}", "callback_data": f"campaign_hub_close:{raffle['id']}"}])
+            rows.append([{"text": f"⛔ بستن مهلت #{raffle['id']}", "callback_data": f"campaign_hub_close:{raffle['id']}"}])
     if not raffles:
         lines.append("هنوز قرعه‌کشی‌ای ساخته نشده است.")
     rows.append([{"text": "➕ ساخت قرعه‌کشی", "callback_data": "campaign_hub_raffle_new"}])
@@ -4510,8 +4512,12 @@ def process_message(message):
         rows = []
         lines = ["🎁 قرعه‌کشی‌های فعال", ""]
         for raffle in raffles:
-            lines.append(f"#{raffle['id']} | {raffle['title']}\nجایزه: {raffle['prize']}\n{raffle.get('conditions') or 'شرایط خاصی ثبت نشده است.'}")
-            rows.append([{"text": f"🎟 شرکت در #{raffle['id']}", "callback_data": f"campaign_hub_join:{raffle['id']}"}])
+            lines.append(
+                f"#{raffle['id']} | {raffle['title']}\n"
+                f"جایزه: {raffle['prize']}\n"
+                f"{raffle.get('conditions') or 'شرایط خاصی ثبت نشده است.'}\n"
+                "با ثبت و تأیید پرداخت خرید از ربات، به‌صورت خودکار وارد قرعه‌کشی می‌شوید."
+            )
         if not raffles:
             lines.append("در حال حاضر قرعه‌کشی فعالی وجود ندارد.")
         send(chat, "\n\n".join(lines), inline(rows))
@@ -4577,7 +4583,7 @@ def process_message(message):
             return
         state_data["conditions"] = "" if text == "-" else text
         set_admin_state(user, "admin_campaign_raffle_close", state_data)
-        send(chat, "زمان پایان را با قالب ISO و منطقه زمانی وارد کن؛ مثال 2026-12-25T20:00:00+03:30. برای بدون مهلت «-» بفرست:")
+        send(chat, "زمان پایان قرعه‌کشی را وارد کن. برای جشنواره یلدایی، فقط «پیش‌فرض» بفرست تا مهلت تا پایان ۲ دی ۱۴۰۵ تنظیم شود.\nبرای تاریخ دلخواه از قالب ISO همراه منطقه زمانی استفاده کن؛ مثال 2026-12-23T23:59:59+03:30. برای بدون مهلت «-» بفرست:")
         return
     if state == "admin_campaign_raffle_close" and not text.startswith("/"):
         if not admin_required(user):
@@ -4585,7 +4591,10 @@ def process_message(message):
             send(chat, "نشست مدیریت معتبر نیست.")
             return
         try:
-            closes_at = "" if text == "-" else normalize_digits(text)
+            if text.strip() in ("پیش‌فرض", "پيش‌فرض", "default"):
+                closes_at = "2026-12-23T23:59:59+03:30"
+            else:
+                closes_at = "" if text == "-" else normalize_digits(text)
             raffle_id = campaign_hub.create_raffle(
                 state_data["title"], state_data["prize"],
                 state_data.get("conditions", ""), closes_at
