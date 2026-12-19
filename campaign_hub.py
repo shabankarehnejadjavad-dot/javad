@@ -100,13 +100,80 @@ def create_raffle(title, prize, conditions="", closes_at="", campaign_id=None):
         return int(cur.lastrowid)
 
 
+def _sync_approved_buyers(con, raffle):
+    """Add each customer with an approved order in the raffle's purchase window once."""
+    if not raffle or raffle["status"] == "drawn":
+        return 0
+
+    raffle_id = int(raffle["id"])
+    starts_at = str(raffle["created_at"] or "")
+    closes_at = str(raffle["closes_at"] or "")
+
+    if closes_at:
+        try:
+            parsed_close = datetime.fromisoformat(closes_at.replace("Z", "+00:00"))
+            if parsed_close.tzinfo is None:
+                return 0
+            closes_at = parsed_close.astimezone(timezone.utc).isoformat(timespec="seconds")
+        except ValueError:
+            return 0
+
+    params = [starts_at]
+    date_filter = "AND o.created_at >= ?"
+    if closes_at:
+        date_filter += " AND o.created_at <= ?"
+        params.append(closes_at)
+
+    buyers = con.execute(
+        """
+        SELECT o.user_id,
+               COALESCE(
+                   (SELECT NULLIF(o2.recipient_name, '')
+                    FROM orders o2
+                    WHERE o2.user_id = o.user_id
+                      AND o2.payment_status = 'approved'
+                      AND o2.created_at >= ?
+                    ORDER BY o2.id ASC LIMIT 1),
+                   ''
+               ) AS display_name
+        FROM orders o
+        WHERE o.payment_status = 'approved'
+          AND o.created_at >= ?
+          {date_filter}
+        GROUP BY o.user_id
+        ORDER BY MIN(o.id)
+        """.format(date_filter=date_filter),
+        [starts_at, *params]
+    ).fetchall()
+
+    added = 0
+    for buyer in buyers:
+        cur = con.execute(
+            """
+            INSERT OR IGNORE INTO campaign_raffle_entries(
+                raffle_id,user_id,display_name,created_at
+            ) VALUES(?,?,?,?)
+            """,
+            (raffle_id, int(buyer["user_id"]), str(buyer["display_name"] or ""), _now())
+        )
+        added += max(0, cur.rowcount)
+    return added
+
+
 def list_raffles(open_only=False, limit=50, offset=0):
     limit, offset = max(1, min(int(limit), 100)), max(0, int(offset))
-    sql = "SELECT r.*, COUNT(e.id) AS entries_count FROM campaign_raffles r LEFT JOIN campaign_raffle_entries e ON e.raffle_id=r.id"
-    if open_only:
-        sql += " WHERE r.status='open'"
-    sql += " GROUP BY r.id ORDER BY r.id DESC LIMIT ? OFFSET ?"
     with db.connect() as con:
+        # Keep the participant list current whenever the admin or public list is opened.
+        raffles_to_sync = con.execute(
+            "SELECT * FROM campaign_raffles WHERE status IN ('open','closed')"
+        ).fetchall()
+        for raffle in raffles_to_sync:
+            _sync_approved_buyers(con, raffle)
+
+        sql = "SELECT r.*, COUNT(e.id) AS entries_count FROM campaign_raffles r LEFT JOIN campaign_raffle_entries e ON e.raffle_id=r.id"
+        if open_only:
+            sql += " WHERE r.status='open'"
+        sql += " GROUP BY r.id ORDER BY r.id DESC LIMIT ? OFFSET ?"
         return [dict(row) for row in con.execute(sql, (limit, offset)).fetchall()]
 
 
@@ -144,13 +211,27 @@ def draw_raffle_winner(raffle_id):
     with db.connect() as con:
         con.execute("BEGIN IMMEDIATE")
         raffle = con.execute(
-            "SELECT id,status FROM campaign_raffles WHERE id=?",
+            "SELECT * FROM campaign_raffles WHERE id=?",
             (int(raffle_id),)
         ).fetchone()
         if not raffle:
             raise ValueError("قرعه‌کشی پیدا نشد.")
-        if raffle["status"] != "open":
-            raise ValueError("این قرعه‌کشی باز نیست یا قبلاً تعیین تکلیف شده است.")
+        if raffle["status"] == "drawn":
+            raise ValueError("این قرعه‌کشی قبلاً انجام شده است.")
+        if raffle["status"] not in ("open", "closed"):
+            raise ValueError("وضعیت این قرعه‌کشی معتبر نیست.")
+        if raffle["status"] == "open" and raffle["closes_at"]:
+            try:
+                closes_at = datetime.fromisoformat(str(raffle["closes_at"]).replace("Z", "+00:00"))
+                if closes_at.tzinfo is None:
+                    raise ValueError("زمان پایان قرعه‌کشی معتبر نیست.")
+                if closes_at > datetime.now(timezone.utc):
+                    raise ValueError("مهلت خرید هنوز تمام نشده است؛ پس از پایان ۲ دی قرعه‌کشی را اجرا کن.")
+            except ValueError as exc:
+                if "مهلت خرید هنوز" in str(exc):
+                    raise
+                raise ValueError("زمان پایان قرعه‌کشی معتبر نیست.") from exc
+        _sync_approved_buyers(con, raffle)
         entries = con.execute(
             "SELECT id,user_id,display_name FROM campaign_raffle_entries WHERE raffle_id=? ORDER BY id",
             (int(raffle_id),)
