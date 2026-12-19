@@ -451,8 +451,13 @@ def show_discount_campaigns(chat):
 
 
 def show_discount_campaign_detail(chat, campaign_id):
+    try:
+        campaign_id = int(campaign_id)
+    except (TypeError, ValueError):
+        show_discount_campaigns(chat)
+        return
     campaign = next(
-        (item for item in db.list_discount_campaigns() if int(item["id"]) == int(campaign_id)),
+        (item for item in db.list_discount_campaigns() if int(item["id"]) == campaign_id),
         None
     )
     if not campaign:
@@ -495,8 +500,8 @@ def show_discount_management_guide(chat, page=0):
     pages = [
         (
             "📘 راهنمای مدیریت تخفیف‌ها | ۱ از ۴\n\n"
-            "این بخش برای کنترل تخفیف‌هایی است که قبلاً ساخته‌ای. هر ردیف با شناسه، نام و وضعیت نمایش داده می‌شود. "
-            "برای هر تخفیف، دکمه‌های همان ردیف را انتخاب کن.\n\n"
+            "این بخش برای کنترل تخفیف‌هایی است که قبلاً ساخته‌ای. نام و وضعیت هر مورد در فهرست دیده می‌شود. "
+            "برای دیدن جزئیات و عملیات، دکمه «مشاهده تخفیف» همان مورد را بزن.\n\n"
             "🔹 معنی وضعیت‌ها\n"
             "• پیش‌نویس: هنوز برای اجرا آماده یا فعال نشده است.\n"
             "• زمان‌بندی‌شده: برای بازه‌ای در آینده تنظیم شده است.\n"
@@ -5865,7 +5870,7 @@ def process_callback(callback):
             return
         set_admin_state(user,"admin_discount_campaign_archive_confirm",{"campaign_id":campaign_id})
         send(chat,f"کمپین «{current['title']}» بایگانی شود؟\nتخفیف غیرفعال می‌شود، اما سوابق سفارش و گزارش‌ها حفظ می‌شوند.",
-             inline([[{"text":"🗄 بله، حذف شود","callback_data":f"discount_campaign_archive_confirm:{campaign_id}","style":"danger"}],
+             inline([[{"text":"🗄 بله، بایگانی کن","callback_data":f"discount_campaign_archive_confirm:{campaign_id}","style":"danger"}],
                      [{"text":"↩️ انصراف","callback_data":"discount_campaign_archive_cancel"}]]))
         return
 
