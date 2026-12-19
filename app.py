@@ -4467,7 +4467,8 @@ def show_campaign_hub_raffles(chat):
         lines.append(
             f"#{raffle['id']} | {raffle['title']}\n"
             f"جایزه: {raffle['prize']}\n"
-            f"شرکت‌کنندگان: {raffle['entries_count']} | وضعیت: {raffle['status']}"
+            f"خریداران واجد شرایط: {raffle['entries_count']} نفر (هر مشتری یک شانس)\n"
+            f"وضعیت: {raffle['status']}"
         )
         if raffle["status"] in ("open", "closed"):
             rows.append([{"text": f"🎲 اجرای قرعه‌کشی #{raffle['id']}", "callback_data": f"campaign_hub_draw:{raffle['id']}"}])
