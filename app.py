@@ -104,12 +104,11 @@ def show_admin_sales_menu(chat):
 
 
 def show_admin_marketing_menu(chat):
-    _show_admin_section(chat, "🎯 بازاریابی و جشنواره",
-        "تخفیف‌ها، محتوای تبلیغاتی، قرعه‌کشی و ارتباط با مشتریان.",
+    _show_admin_section(chat, "🎯 بازاریابی و محتوا",
+        "مدیریت تخفیف‌ها، محتوای تبلیغاتی و ارتباط با مشتریان.",
         [
             [{"text": "🏷 مدیریت تخفیف‌ها", "callback_data": "admin_action:discounts"}],
             [{"text": "🎨 استودیو محتوا و انتشار", "callback_data": "admin_action:studio"}],
-            [{"text": "🎁 جشنواره، قرعه‌کشی و زمان‌بندی", "callback_data": "admin_action:campaign_hub"}],
             [{"text": "📈 گزارش تخفیف‌ها", "callback_data": "admin_action:discount_report"}],
             [{"text": "📢 ارسال پیام عمومی", "callback_data": "admin_action:broadcast"}],
         ])
@@ -6496,8 +6495,6 @@ def process_callback(callback):
             show_discount_admin(chat)
         elif action == "studio":
             show_campaign_studio_campaigns(chat)
-        elif action == "campaign_hub":
-            show_campaign_hub(chat)
         elif action == "discount_report":
             show_discount_report(chat)
         elif action == "payment":
