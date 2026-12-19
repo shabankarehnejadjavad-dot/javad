@@ -5,7 +5,6 @@ orders, discount rules and the permanent creative queue remain untouched.
 """
 from __future__ import annotations
 
-import json
 import secrets
 from datetime import datetime, timezone
 
@@ -86,7 +85,9 @@ def create_raffle(title, prize, conditions="", closes_at="", campaign_id=None):
         raise ValueError("شرایط قرعه‌کشی بیش از حد طولانی است.")
     if closes_at:
         try:
-            datetime.fromisoformat(closes_at.replace("Z", "+00:00"))
+            parsed_close = datetime.fromisoformat(closes_at.replace("Z", "+00:00"))
+            if parsed_close.tzinfo is None:
+                raise ValueError("timezone required")
         except ValueError as exc:
             raise ValueError("زمان پایان معتبر نیست؛ از قالب ISO استفاده کن.") from exc
     with db.connect() as con:
@@ -122,7 +123,10 @@ def register_raffle_entry(raffle_id, user_id, display_name=""):
         closes_at = str(raffle["closes_at"] or "")
         if closes_at:
             try:
-                if datetime.fromisoformat(closes_at.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                parsed_close = datetime.fromisoformat(closes_at.replace("Z", "+00:00"))
+                if parsed_close.tzinfo is None:
+                    return False
+                if parsed_close <= datetime.now(timezone.utc):
                     con.execute("UPDATE campaign_raffles SET status='closed' WHERE id=?", (int(raffle_id),))
                     return False
             except ValueError:
