@@ -678,6 +678,7 @@ def show_campaign_studio_queue(chat, page=0):
         nav.append({"text": "بعدی ➡️", "callback_data": f"campaign_studio_queue_page:{page+1}"})
     if nav:
         rows.append(nav)
+    rows.append([{"text": "🗑 ریست کامل صف انتشار", "callback_data": "campaign_studio_queue_reset"}])
     rows.append([{"text": "🔙 بازگشت به استودیو", "callback_data": "campaign_studio_home"}])
     if not entries:
         lines.append("هنوز تصویری در صف ذخیره نشده است.")
@@ -4980,6 +4981,53 @@ def process_callback(callback):
             send(chat, "دسترسی مدیریت معتبر نیست.")
             return
         clear_state(user)
+        show_campaign_studio_queue(chat)
+        return
+
+    if data == "campaign_studio_queue_reset":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        counts = {
+            "ready": db.count_campaign_studio_queue(status="ready"),
+            "published": db.count_campaign_studio_queue(status="published"),
+        }
+        db.set_state(user, "admin_campaign_studio_queue_reset_confirm", counts)
+        send(chat,
+             "⚠️ ریست کامل صف انتشار؟\n\n"
+             f"آماده انتشار: {counts['ready']}\nمنتشرشده: {counts['published']}\n\n"
+             "با تأیید، تمام رکوردهای صف و کپشن‌های ذخیره‌شده حذف می‌شوند.\n"
+             "این کار پست‌های قبلی کانال یا اطلاعات محصولات را حذف نمی‌کند و قابل بازگشت نیست.",
+             inline([[{"text": "🗑 بله، ریست کامل صف", "callback_data": "campaign_studio_queue_reset_confirm"}],
+                     [{"text": "↩️ انصراف", "callback_data": "campaign_studio_queue_reset_cancel"}]]))
+        return
+
+    if data == "campaign_studio_queue_reset_confirm":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, _ = state_payload(user)
+        if state != "admin_campaign_studio_queue_reset_confirm":
+            send(chat, "درخواست ریست منقضی شده است؛ برای امنیت دوباره اقدام کن.")
+            return
+        clear_state(user)
+        counts = db.reset_campaign_studio_queue()
+        db.admin_log(user, "campaign_studio_queue_reset", f"ready={counts['ready']};published={counts['published']};total={counts['total']}")
+        send(chat,
+             "✅ صف انتشار کاملاً ریست شد.\n\n"
+             f"رکوردهای آماده حذف‌شده: {counts['ready']}\n"
+             f"رکوردهای منتشرشده حذف‌شده: {counts['published']}\n\n"
+             "پست‌های منتشرشده در کانال و اطلاعات محصولات دست‌نخورده باقی مانده‌اند.",
+             inline([[{"text": "🗂 مشاهده صف خالی", "callback_data": "campaign_studio_queue"}]]))
+        return
+
+    if data == "campaign_studio_queue_reset_cancel":
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        state, _ = state_payload(user)
+        if state == "admin_campaign_studio_queue_reset_confirm":
+            clear_state(user)
         show_campaign_studio_queue(chat)
         return
 

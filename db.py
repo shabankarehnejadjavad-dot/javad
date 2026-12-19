@@ -3474,6 +3474,15 @@ def count_campaign_studio_queue(campaign_id=None, status=None):
         return int(con.execute("SELECT COUNT(*) FROM campaign_studio_queue" + where, params).fetchone()[0])
 
 
+def reset_campaign_studio_queue():
+    """Delete every queue record (ready and published), without touching channel posts or products."""
+    with connect() as con:
+        ready = int(con.execute("SELECT COUNT(*) FROM campaign_studio_queue WHERE status='ready'").fetchone()[0])
+        published = int(con.execute("SELECT COUNT(*) FROM campaign_studio_queue WHERE status='published'").fetchone()[0])
+        con.execute("DELETE FROM campaign_studio_queue")
+        return {"ready": ready, "published": published, "total": ready + published}
+
+
 def mark_campaign_studio_asset_published(queue_id):
     with connect() as con:
         cursor = con.execute("""
