@@ -19,6 +19,17 @@ class CampaignStudioDiagnosticsTests(unittest.TestCase):
         self.assertIn(": 1", message)
         self.assertIn("سود قابل تضمین نیست", message)
 
+    def test_asset_status_labels_are_simple_and_consistent(self):
+        self.assertEqual(campaign_studio.asset_status_label(None), "بدون تصویر")
+        self.assertEqual(
+            campaign_studio.asset_status_label({"status": "ready", "image_file_id": "file"}),
+            "آماده انتشار",
+        )
+        self.assertEqual(
+            campaign_studio.asset_status_label({"status": "published", "image_file_id": "file"}),
+            "منتشرشده",
+        )
+
     def test_empty_campaign_diagnostics_explain_non_product_rules(self):
         message = campaign_studio.format_empty_campaign_diagnostics({
             "diagnostics": {},

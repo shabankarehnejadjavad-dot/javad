@@ -31,3 +31,16 @@ def format_empty_campaign_diagnostics(result: dict) -> str:
     if int(diagnostics.get("profit_floor") or 0):
         lines.extend(("", "قیمت خرید و تنظیمات کف سود فروشگاه و محصول را بررسی کن؛ کف سود را صرفاً برای انتشار محتوا کاهش نده."))
     return "\n".join(lines)
+
+
+
+def asset_status_label(asset):
+    """Return a short, consistent status label for campaign studio product lists."""
+    if not asset:
+        return "بدون تصویر"
+    status = str(asset.get("status") or "")
+    if status == "published":
+        return "منتشرشده"
+    if status == "ready" and str(asset.get("image_file_id") or "").strip():
+        return "آماده انتشار"
+    return "بدون تصویر"
