@@ -407,8 +407,8 @@ def show_discount_admin(chat):
             [{"text": "⚙️ ساخت تخفیف پیشرفته", "callback_data": "discount_campaign_create"}],
             [{"text": "🛡 تنظیمات کف سود", "callback_data": "discount_profit_settings"}],
             [{"text": "📊 گزارش عملکرد", "callback_data": "discount_report"}],
-            [{"text": "🎨 استودیو محتوای کمپین", "callback_data": "campaign_studio_home"},
-            [{"text": "🎯 مرکز مدیریت جشنواره‌ها", "callback_data": "campaign_hub_home"}]],
+            [{"text": "🎨 استودیو محتوای کمپین", "callback_data": "campaign_studio_home"}],
+            [{"text": "🎯 مرکز مدیریت جشنواره‌ها", "callback_data": "campaign_hub_home"}],
             [{"text": "🔙 بازگشت", "callback_data": "admin_home"}]
         ])
     )
@@ -4454,6 +4454,10 @@ def process_message(message):
         send(chat, "شرح جایزه را وارد کن:")
         return
     if state == "admin_campaign_raffle_prize" and not text.startswith("/"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
         if not 2 <= len(text) <= 300:
             send(chat, "شرح جایزه باید بین ۲ تا ۳۰۰ نویسه باشد.")
             return
@@ -4462,11 +4466,19 @@ def process_message(message):
         send(chat, "شرایط شرکت را وارد کن؛ اگر شرطی ندارد، فقط «-» بفرست:")
         return
     if state == "admin_campaign_raffle_conditions" and not text.startswith("/"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
         state_data["conditions"] = "" if text == "-" else text
         set_admin_state(user, "admin_campaign_raffle_close", state_data)
         send(chat, "زمان پایان را با قالب ISO و منطقه زمانی وارد کن؛ مثال 2026-12-25T20:00:00+03:30. برای بدون مهلت «-» بفرست:")
         return
     if state == "admin_campaign_raffle_close" and not text.startswith("/"):
+        if not admin_required(user):
+            clear_state(user)
+            send(chat, "نشست مدیریت معتبر نیست.")
+            return
         try:
             closes_at = "" if text == "-" else text
             raffle_id = campaign_hub.create_raffle(
