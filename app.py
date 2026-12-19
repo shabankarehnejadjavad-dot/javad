@@ -150,7 +150,7 @@ def show_admin_channel_info(chat):
                 ("تغییر مشخصات", "can_change_info"),
                 ("دعوت اعضا", "can_invite_users"),
             ]
-            rights_text = "\\n".join(
+            rights_text = "\n".join(
                 f"{'✅' if bot_member.get(key) else '❌'} {label}"
                 for label, key in rights
             )
@@ -167,8 +167,8 @@ def show_admin_channel_info(chat):
              f"نوع: {chat_type}\n"
              f"تعداد اعضا: {count}\n"
              f"پیام سنجاق‌شده: {pinned_id}\n"
-             f"لینک دعوت: {invite_link}\\n\\n"
-              f"دسترسی‌های ربات:\\n{rights_text}",
+             f"لینک دعوت: {invite_link}\n\n"
+              f"دسترسی‌های ربات:\n{rights_text}",
              inline([[{"text": "🔄 تازه‌سازی", "callback_data": "channel_info"}],
                      [{"text": "🔙 مدیریت کانال", "callback_data": "channel_menu"}]]))
     except Exception as exc:
