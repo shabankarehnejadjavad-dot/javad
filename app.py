@@ -4360,6 +4360,7 @@ def show_campaign_hub(chat):
         [{"text": "🎁 مدیریت قرعه‌کشی‌ها", "callback_data": "campaign_hub_raffles"}],
         [{"text": "➕ ساخت قرعه‌کشی", "callback_data": "campaign_hub_raffle_new"}],
         [{"text": "🗓 پست‌های زمان‌بندی‌شده", "callback_data": "campaign_hub_scheduled"}],
+        [{"text": "📈 گزارش عملکرد کمپین", "callback_data": "campaign_hub_report"}],
         [{"text": "🔙 بازگشت به تخفیف‌ها", "callback_data": "discount_admin"}]
     ]
     send(chat, "\n".join(lines), inline(rows))
@@ -4461,7 +4462,7 @@ def process_message(message):
             send(chat, "نشست مدیریت معتبر نیست.")
             return
         try:
-            post_id = campaign_hub.create_scheduled_post(None, state_data.get("text", ""), "", text)
+            post_id = campaign_hub.create_scheduled_post(None, state_data.get("text", ""), "", normalize_digits(text))
             clear_state(user)
             db.admin_log(user, "campaign_scheduled_post_create", f"post_id={post_id}")
             send(chat, f"پیام متنی برای انتشار زمان‌بندی شد. شناسه: #{post_id}",
@@ -4508,7 +4509,7 @@ def process_message(message):
             send(chat, "نشست مدیریت معتبر نیست.")
             return
         try:
-            closes_at = "" if text == "-" else text
+            closes_at = "" if text == "-" else normalize_digits(text)
             raffle_id = campaign_hub.create_raffle(
                 state_data["title"], state_data["prize"],
                 state_data.get("conditions", ""), closes_at
