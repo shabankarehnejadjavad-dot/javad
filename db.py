@@ -452,6 +452,9 @@ def init_db():
         );
         """)
 
+        # Additive migration: preserve all existing queued images and captions.
+        add_column(con, "campaign_studio_queue", "custom_caption", "TEXT NOT NULL DEFAULT ''")
+
         migrations = {
             "customers": {
                 "first_name": "TEXT DEFAULT ''",
@@ -3383,6 +3386,35 @@ def save_campaign_studio_asset(campaign_id, item, image_file_id):
                 updated_at=excluded.updated_at
             WHERE campaign_studio_queue.status != 'published'
         """, (campaign_id,product_id,variant_id,serialized,image_file_id,timestamp,timestamp))
+        return cursor.rowcount > 0
+
+
+def get_campaign_studio_queue_item(queue_id, ready_only=False):
+    query = "SELECT * FROM campaign_studio_queue WHERE id=?"
+    params = [int(queue_id)]
+    if ready_only:
+        query += " AND status='ready'"
+    with connect() as con:
+        row = con.execute(query, params).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        try:
+            result["item"] = json.loads(result.get("item_json") or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            result["item"] = {}
+        return result
+
+
+def set_campaign_studio_caption(queue_id, caption):
+    caption = str(caption or "").strip()
+    if len(caption) > 1000:
+        raise ValueError("کپشن نباید بیشتر از ۱۰۰۰ نویسه باشد.")
+    with connect() as con:
+        cursor = con.execute(
+            "UPDATE campaign_studio_queue SET custom_caption=?,updated_at=? WHERE id=? AND status='ready'",
+            (caption, now(), int(queue_id))
+        )
         return cursor.rowcount > 0
 
 
