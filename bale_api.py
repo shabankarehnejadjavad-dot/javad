@@ -147,5 +147,50 @@ class BaleAPI:
             data["reply_markup"] = keyboard
         return self.call("sendSticker", data)
 
+
+    # -------------------------------------------------
+    # Channel administration (requires matching admin rights)
+    # -------------------------------------------------
+    def get_chat(self, chat_id):
+        return self.call("getChat", {"chat_id": chat_id})
+
+    def get_chat_members_count(self, chat_id):
+        return self.call("getChatMembersCount", {"chat_id": chat_id})
+
+    def get_chat_administrators(self, chat_id):
+        return self.call("getChatAdministrators", {"chat_id": chat_id})
+
+    def set_chat_title(self, chat_id, title):
+        title = str(title or "").strip()
+        if not title or len(title) > 128:
+            raise ValueError("عنوان کانال باید بین ۱ تا ۱۲۸ نویسه باشد.")
+        return self.call("setChatTitle", {"chat_id": chat_id, "title": title})
+
+    def set_chat_description(self, chat_id, description):
+        description = str(description or "")
+        if len(description) > 255:
+            raise ValueError("توضیحات کانال نباید بیشتر از ۲۵۵ نویسه باشد.")
+        return self.call("setChatDescription", {
+            "chat_id": chat_id, "description": description
+        })
+
+    def edit_message(self, chat_id, message_id, text):
+        text = str(text or "")
+        if not text or len(text) > 4096:
+            raise ValueError("متن پیام باید بین ۱ تا ۴۰۹۶ نویسه باشد.")
+        return self.call("editMessageText", {
+            "chat_id": chat_id, "message_id": int(message_id), "text": text
+        })
+
+    def delete_message(self, chat_id, message_id):
+        return self.call("deleteMessage", {
+            "chat_id": chat_id, "message_id": int(message_id)
+        })
+
+    def pin_chat_message(self, chat_id, message_id):
+        return self.call("pinChatMessage", {
+            "chat_id": chat_id, "message_id": int(message_id)
+        })
+
     def close(self):
         self.client.close()
