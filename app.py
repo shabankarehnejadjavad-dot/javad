@@ -63,48 +63,70 @@ def set_bot_enabled(enabled):
 # ==================================================
 
 def admin_home():
-    keyboard = base_admin_home()
-    rows = keyboard.setdefault("keyboard", [])
-    if not any(any(isinstance(b, dict) and b.get("text") == "📊 ورود قیمت خرید از اکسل" for b in row) for row in rows if isinstance(row, list)):
-        rows.insert(3, [{"text": "📊 ورود قیمت خرید از اکسل"}])
-    if not any(any(isinstance(b, dict) and b.get("text") == "⚙️ تنظیمات کف سود" for b in row) for row in rows if isinstance(row, list)):
-        rows.insert(4, [{"text": "⚙️ تنظیمات کف سود"}])
-    if not any(any(isinstance(b, dict) and b.get("text") == "🏷 مدیریت تخفیف‌ها" for b in row) for row in rows if isinstance(row, list)):
-        rows.insert(2, [{"text": "🏷 مدیریت تخفیف‌ها"}])
+    """Compact top-level navigation; detailed actions live in section menus."""
+    return {
+        "keyboard": [
+            [{"text": "📦 کالاها"}, {"text": "🧾 فروش و سفارش‌ها"}],
+            [{"text": "🎯 بازاریابی و جشنواره"}, {"text": "⚙️ تنظیمات فروشگاه"}],
+            [{"text": "📘 راهنما"}],
+            [{"text": "🚪 خروج از مدیریت"}]
+        ],
+        "resize_keyboard": True
+    }
 
-    def has_button(title):
-        return any(
-            isinstance(row, list)
-            and any(
-                (button == title)
-                or (
-                    isinstance(button, dict)
-                    and button.get("text") == title
-                )
-                for button in row
-            )
-            for row in rows
-        )
 
-    if not has_button("🚚 تنظیمات ارسال"):
-        rows.insert(3, [{"text": "🚚 تنظیمات ارسال"}])
+def _show_admin_section(chat, title, description, rows):
+    rows = list(rows)
+    rows.append([{"text": "🏠 پنل مدیریت", "callback_data": "admin_home"}])
+    send(chat, f"{title}\n\n{description}", inline(rows))
 
-    if not has_button("📢 انتشار پیام عمومی"):
-        rows.insert(4, [{"text": "📢 انتشار پیام عمومی"}])
 
-    if not has_button("📥 ثبت محصول با کپشن"):
-        rows.insert(0, [{"text": "📥 ثبت محصول با کپشن"}])
-    if not has_button("📘 راهنمای جامع مدیریت"):
-        rows.insert(1, [{"text": "📘 راهنمای جامع مدیریت"}])
-    rows.append([{"text": "🤖 تنظیمات هویت ربات"}])
-    rows.append([{
-        "text": (
-            "🔴 خاموش کردن ربات"
-            if bot_is_enabled()
-            else "🟢 روشن کردن ربات"
-        )
-    }])
-    return keyboard
+def show_admin_products_menu(chat):
+    _show_admin_section(chat, "📦 کالاها",
+        "ثبت، ویرایش و کنترل موجودی محصولات از این بخش انجام می‌شود.",
+        [
+            [{"text": "➕ افزودن محصول", "callback_data": "admin_action:add_product"}],
+            [{"text": "📥 ثبت محصول با کپشن", "callback_data": "admin_action:product_intake"}],
+            [{"text": "📋 مدیریت محصولات", "callback_data": "admin_action:products"}],
+            [{"text": "📭 تنوع‌های ناموجود", "callback_data": "admin_action:out_stock"}],
+            [{"text": "💰 تنوع‌های بدون قیمت خرید", "callback_data": "admin_action:missing_cost"}],
+            [{"text": "📊 ورود گروهی قیمت خرید", "callback_data": "admin_action:cost_import"}],
+        ])
+
+
+def show_admin_sales_menu(chat):
+    _show_admin_section(chat, "🧾 فروش و سفارش‌ها",
+        "پیگیری سفارش‌ها و مشاهده وضعیت فروش و مشتریان.",
+        [
+            [{"text": "🧾 مدیریت سفارش‌ها", "callback_data": "admin_action:orders"}],
+            [{"text": "📊 گزارش فروش", "callback_data": "admin_action:sales_report"}],
+            [{"text": "👥 مشتریان", "callback_data": "admin_action:customers"}],
+        ])
+
+
+def show_admin_marketing_menu(chat):
+    _show_admin_section(chat, "🎯 بازاریابی و جشنواره",
+        "تخفیف‌ها، محتوای تبلیغاتی، قرعه‌کشی و ارتباط با مشتریان.",
+        [
+            [{"text": "🏷 مدیریت تخفیف‌ها", "callback_data": "admin_action:discounts"}],
+            [{"text": "🎨 استودیو محتوا و انتشار", "callback_data": "admin_action:studio"}],
+            [{"text": "🎁 جشنواره، قرعه‌کشی و زمان‌بندی", "callback_data": "admin_action:campaign_hub"}],
+            [{"text": "📈 گزارش تخفیف‌ها", "callback_data": "admin_action:discount_report"}],
+            [{"text": "📢 ارسال پیام عمومی", "callback_data": "admin_action:broadcast"}],
+        ])
+
+
+def show_admin_settings_menu(chat):
+    bot_label = "🔴 خاموش کردن ربات" if bot_is_enabled() else "🟢 روشن کردن ربات"
+    _show_admin_section(chat, "⚙️ تنظیمات فروشگاه",
+        "تنظیمات پرداخت، ارسال، سود و مشخصات ربات.",
+        [
+            [{"text": "💳 تنظیمات پرداخت", "callback_data": "admin_action:payment"}],
+            [{"text": "🚚 تنظیمات ارسال", "callback_data": "admin_action:shipping"}],
+            [{"text": "🛡 تنظیمات کف سود", "callback_data": "admin_action:profit"}],
+            [{"text": "🤖 هویت ربات", "callback_data": "admin_action:identity"}],
+            [{"text": bot_label, "callback_data": "admin_action:toggle_bot"}],
+        ])
 
 
 
@@ -4658,6 +4680,22 @@ def process_message(message):
 
     if admin_required(user):
 
+        if text == "📦 کالاها":
+            show_admin_products_menu(chat)
+            return
+        if text == "🧾 فروش و سفارش‌ها":
+            show_admin_sales_menu(chat)
+            return
+        if text == "🎯 بازاریابی و جشنواره":
+            show_admin_marketing_menu(chat)
+            return
+        if text == "⚙️ تنظیمات فروشگاه":
+            show_admin_settings_menu(chat)
+            return
+        if text == "📘 راهنما":
+            show_admin_comprehensive_guide(chat, 0)
+            return
+
         if text == "📘 راهنمای جامع مدیریت":
             show_admin_comprehensive_guide(chat, 0)
             return
@@ -6421,6 +6459,86 @@ def process_callback(callback):
         except Exception:
             log.exception("Bot profile photo removal failed")
             send(chat, "❌ حذف تصویر پروفایل ناموفق بود.", bot_identity_menu())
+        return
+
+    if data.startswith("admin_section:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        section = data.split(":", 1)[1]
+        section_views = {
+            "products": show_admin_products_menu,
+            "sales": show_admin_sales_menu,
+            "marketing": show_admin_marketing_menu,
+            "settings": show_admin_settings_menu,
+        }
+        view = section_views.get(section)
+        if view:
+            view(chat)
+        else:
+            send(chat, "بخش موردنظر پیدا نشد.", admin_home())
+        return
+
+    if data.startswith("admin_action:"):
+        if not admin_required(user):
+            send(chat, "دسترسی مدیریت معتبر نیست.")
+            return
+        action = data.split(":", 1)[1]
+        if action == "add_product":
+            db.set_state(user, "admin_add_title", {})
+            send(chat, "نام محصول جدید را وارد کنید:")
+        elif action == "product_intake":
+            begin_product_intake(user, chat)
+        elif action == "products":
+            show_admin_products(chat)
+        elif action == "out_stock":
+            show_admin_out_of_stock_variants(chat, 0)
+        elif action == "missing_cost":
+            show_admin_missing_cost_variants(chat, 0)
+        elif action == "cost_import":
+            set_admin_state(user, "admin_cost_price_import", {})
+            send(chat, "دو ستون شناسه تنوع و قیمت خرید را از Excel کپی و اینجا ارسال کن. هر ردیف: شناسه<TAB>قیمت خرید (تومان). ردیف عنوان ستون را هم می‌توانی بفرستی.")
+        elif action == "orders":
+            admin_orders(chat)
+        elif action == "sales_report":
+            report = db.sales_report()
+            send(chat, "📊 گزارش فروش\n\n"
+                 f"تعداد سفارش‌ها: {report.get('orders_count', 0)}\n"
+                 f"مجموع فروش: {money(report.get('sales_total', 0))}",
+                 inline([[{"text": "🏠 پنل مدیریت", "callback_data": "admin_home"}]]))
+        elif action == "customers":
+            send(chat, f"تعداد مشتریان دارای سفارش: {db.customers_count()}",
+                 inline([[{"text": "🏠 پنل مدیریت", "callback_data": "admin_home"}]]))
+        elif action == "broadcast":
+            start_broadcast(user, chat)
+        elif action == "discounts":
+            show_discount_admin(chat)
+        elif action == "studio":
+            show_campaign_studio_campaigns(chat)
+        elif action == "campaign_hub":
+            show_campaign_hub(chat)
+        elif action == "discount_report":
+            show_discount_report(chat)
+        elif action == "payment":
+            db.set_state(user, "admin_payment", {})
+            send(chat, "اطلاعات پرداخت جدید را ارسال کنید:")
+        elif action == "shipping":
+            show_shipping_settings(chat)
+        elif action == "profit":
+            settings = db.get_discount_settings()
+            set_admin_state(user, "admin_discount_profit_min_amount", {})
+            send(chat, f"تنظیمات فعلی کف سود فروشگاه\nحداقل سود مبلغی: {money(settings['min_profit_amount'])}\n"
+                 f"حداقل حاشیه سود: {settings['min_margin_bps'] / 100:.2f}٪\n\n"
+                 "حداقل سود مبلغی جدید را به تومان وارد کن. ۰ یعنی بدون حداقل سود مبلغی.")
+        elif action == "identity":
+            send(chat, "🤖 تنظیمات هویت ربات گام استایل:", bot_identity_menu())
+        elif action == "toggle_bot":
+            enabled = not bot_is_enabled()
+            set_bot_enabled(enabled)
+            send(chat, "🟢 ربات با موفقیت فعال شد." if enabled else "🔴 ربات غیرفعال شد.",
+                 admin_home())
+        else:
+            send(chat, "عملیات موردنظر شناخته نشد.", admin_home())
         return
 
     if data.startswith("admin_guide:"):
